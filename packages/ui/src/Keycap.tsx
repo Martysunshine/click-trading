@@ -19,6 +19,8 @@ export interface KeycapProps {
   pressed?: boolean;
   selected?: boolean;
   disabled?: boolean;
+  /** Looks inactive but stays clickable, draggable and hoverable. */
+  dimmed?: boolean;
   size?: 'sm' | 'md' | 'lg';
   onClick?: () => void;
   title?: string;
@@ -33,14 +35,23 @@ function luminance(hex: string): number {
   return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
 }
 
-export function Keycap({ label, caption, color, pattern = 'solid', pressed, selected, disabled, size = 'md', onClick, title }: KeycapProps) {
+export function Keycap({ label, caption, color, pattern = 'solid', pressed, selected, disabled, dimmed, size = 'md', onClick, title }: KeycapProps) {
   const lit = pattern !== 'off' && luminance(color) > 0.04;
   const style = { '--led': lit ? color : 'transparent' } as CSSProperties;
   const Tag = onClick ? 'button' : 'div';
   return (
     <Tag
       type={onClick ? 'button' : undefined}
-      className={cx(s.key, s[size], lit && s.lit, lit && s[pattern], pressed && s.pressed, selected && s.selected, disabled && s.disabled)}
+      className={cx(
+        s.key,
+        s[size],
+        lit && s.lit,
+        lit && s[pattern],
+        pressed && s.pressed,
+        selected && s.selected,
+        disabled && s.disabled,
+        dimmed && s.dimmed,
+      )}
       style={style}
       onClick={disabled ? undefined : onClick}
       title={title}

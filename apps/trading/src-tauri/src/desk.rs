@@ -58,7 +58,11 @@ pub enum UiCmd {
     CancelOrder(String),
     CancelAll,
     SetRisk(RiskConfig),
-    SetKeymap([Action; 3]),
+    /// What each physical key does and its colour (dragging and the hover menu both use this).
+    SetKeys {
+        keymap: [Action; 3],
+        colors: [Option<String>; 3],
+    },
     SetWatchlist(Vec<String>),
     SetPrefs {
         theme: String,
@@ -158,8 +162,15 @@ pub struct DeskView {
     pub last_trade: Option<Trade>,
     pub quote_age_ms: Option<i64>,
     pub stale: bool,
+    /// The selected symbol's position, marked to live prices.
     pub position: Option<Position>,
+    /// What the live P&L is marked at: "mid", "last" or "broker".
+    pub position_mark: Option<&'static str>,
     pub positions: Vec<Position>,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    pub equity_live: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub session_realized: Decimal,
     pub open_orders: Vec<Order>,
     pub recent: Vec<journal::OrderRow>,
     pub armed: bool,
@@ -230,6 +241,9 @@ pub struct Desk {
     /// Cached journal rows, reloaded only after the journal changes.
     recent: Vec<journal::OrderRow>,
     recent_dirty: bool,
+    /// P&L locked in by closing fills since this venue connected.
+    session_realized: Decimal,
+    realized_by_order: HashMap<String, Decimal>,
     dirty: bool,
     last_emit: Instant,
 }
@@ -290,6 +304,8 @@ impl Desk {
             has_keys: keys::load().is_some(),
             recent: vec![],
             recent_dirty: true,
+            session_realized: Decimal::ZERO,
+            realized_by_order: HashMap::new(),
             dirty: true,
             last_emit: Instant::now(),
         }
@@ -391,6 +407,8 @@ impl Desk {
         self.market_up = false;
         self.account_up = false;
         self.venue_kind = kind;
+        self.session_realized = Decimal::ZERO;
+        self.realized_by_order.clear();
         self.connecting = true;
         self.detail = "Connecting…".into();
         self.dirty = true;
@@ -506,11 +524,13 @@ impl Desk {
         });
     }
 
-    /// (Re)subscribe market data for the watchlist plus the selected symbol.
+    /// (Re)subscribe market data for the selected symbol, every open position (so its P&L is
+    /// live) and the watchlist, in that order of priority.
     fn restream(&mut self) {
         let Some(b) = self.broker.clone() else { return };
         let mut syms: Vec<String> = vec![self.settings.symbol.clone()];
-        for s in &self.settings.watchlist {
+        let held = self.positions.iter().map(|p| &p.symbol);
+        for s in held.chain(self.settings.watchlist.iter()) {
             if !syms.contains(s) {
                 syms.push(s.clone());
             }
@@ -631,8 +651,51 @@ impl Desk {
             .unwrap_or(Decimal::ZERO)
     }
 
+    /// Live price for marking a position: the quote mid while fresh, else the last trade, else
+    /// the broker's price from the last refresh.
+    fn live_mark(&self, p: &Position) -> (Decimal, &'static str) {
+        let fresh_ms = self.settings.risk.stale_quote_ms as i64 * 3;
+        if let Some(q) = self.quotes.get(&p.symbol) {
+            if q.is_sane() && (Utc::now() - q.ts).num_milliseconds() <= fresh_ms {
+                return (q.mid(), "mid");
+            }
+        }
+        if let Some(t) = self.trades.get(&p.symbol) {
+            return (t.price, "last");
+        }
+        (p.current_price, "broker")
+    }
+
+    /// Positions re-marked to live prices: value and unrealized P&L move with every quote.
+    fn live_positions(&self) -> Vec<Position> {
+        self.positions
+            .iter()
+            .map(|p| {
+                let (mark, _) = self.live_mark(p);
+                let mut p = p.clone();
+                p.current_price = mark;
+                p.market_value = (p.qty * mark).round_dp(2);
+                p.unrealized_pl = ((mark - p.avg_entry_price) * p.qty).round_dp(2);
+                p
+            })
+            .collect()
+    }
+
+    /// Account equity moved by how far positions have travelled since the broker last valued
+    /// them.
+    fn live_equity(&self) -> Option<Decimal> {
+        let a = self.account.as_ref()?;
+        let drift: Decimal = self
+            .positions
+            .iter()
+            .map(|p| p.qty * self.live_mark(p).0 - p.market_value)
+            .sum();
+        Some((a.equity + drift).round_dp(2))
+    }
+
     fn day_pnl(&self) -> Option<Decimal> {
-        self.account.as_ref().map(|a| a.equity - a.last_equity)
+        let last = self.account.as_ref()?.last_equity;
+        self.live_equity().map(|e| e - last)
     }
 
     /// Every press is journaled, accepted or refused, with the reason.
@@ -959,6 +1022,13 @@ impl Desk {
         }
     }
 
+    /// P&L locked in by this fill: the quantity that reduces the current position, times the
+    /// distance from its average entry. `None` when the fill opens or adds.
+    fn realized_from(&self, u: &TradeUpdate) -> Option<Decimal> {
+        let p = self.positions.iter().find(|p| p.symbol == u.order.symbol)?;
+        actions::realized_pnl(p.qty, p.avg_entry_price, u.order.side, u.qty?, u.price?)
+    }
+
     fn on_trade_update(&mut self, u: TradeUpdate) {
         let cid = u.order.client_order_id.clone();
         if let Some(j) = &self.journal {
@@ -980,6 +1050,18 @@ impl Desk {
                 }
             }
         }
+        // Realized P&L: the part of a fill that closes an existing position, against its entry.
+        if matches!(u.event.as_str(), "fill" | "partial_fill") {
+            if let Some(r) = self.realized_from(&u) {
+                self.session_realized += r;
+                *self.realized_by_order.entry(cid.clone()).or_default() += r;
+                self.journal_event(
+                    "realized",
+                    Some(&u.order.symbol.clone()),
+                    json!({ "client_order_id": cid, "pnl": r.round_dp(2).to_string() }),
+                );
+            }
+        }
         match u.event.as_str() {
             "fill" => {
                 self.blip = Some((Blip::Fill, Instant::now()));
@@ -993,10 +1075,15 @@ impl Desk {
                     .or(u.order.filled_avg_price)
                     .map(|p| p.normalize().to_string())
                     .unwrap_or_default();
+                let realized = self
+                    .realized_by_order
+                    .remove(&cid)
+                    .map(|r| format!(" · {} realized", money(r)))
+                    .unwrap_or_default();
                 self.flash(
                     "fill",
                     format!(
-                        "{side} {} {} @ {px}",
+                        "{side} {} {} @ {px}{realized}",
                         u.order.filled_qty.normalize(),
                         u.order.symbol
                     ),
@@ -1117,6 +1204,11 @@ impl Desk {
             stale: self.is_stale(),
             blip,
             keymap: self.settings.keymap,
+            custom: self
+                .settings
+                .key_colors
+                .each_ref()
+                .map(|c| lights::parse_color(c.as_deref())),
         });
         if self.pad.lights != Some(frame) {
             self.pad.lights = Some(frame);
@@ -1193,7 +1285,11 @@ impl Desk {
                     self.clock = Some(c);
                 }
                 if let Some(p) = r.positions {
+                    let unstreamed = p.iter().any(|x| !self.streamed.contains(&x.symbol));
                     self.positions = p;
+                    if unstreamed {
+                        self.restream();
+                    }
                 }
                 if let Some(o) = r.orders {
                     self.open_orders = o;
@@ -1255,17 +1351,22 @@ impl Desk {
         self.update_lights();
     }
 
+    fn holds(&self, symbol: &str) -> bool {
+        self.positions.iter().any(|p| p.symbol == symbol)
+    }
+
     fn on_market(&mut self, ev: MarketEvent) {
         match ev {
             MarketEvent::Quote(q) => {
-                let sel = q.symbol == self.settings.symbol;
+                // A held symbol moves live P&L and equity even when it is not on screen.
+                let sel = q.symbol == self.settings.symbol || self.holds(&q.symbol);
                 self.quotes.insert(q.symbol.clone(), q);
                 if sel {
                     self.dirty = true;
                 }
             }
             MarketEvent::Trade(t) => {
-                let sel = t.symbol == self.settings.symbol;
+                let sel = t.symbol == self.settings.symbol || self.holds(&t.symbol);
                 self.trades.insert(t.symbol.clone(), t);
                 if sel {
                     self.dirty = true;
@@ -1418,12 +1519,26 @@ impl Desk {
                 self.save_settings();
                 Ok(Value::Null)
             }
-            UiCmd::SetKeymap(k) => {
-                self.settings.keymap = k;
+            UiCmd::SetKeys { keymap, colors } => {
+                let colors = colors
+                    .map(|c| c.and_then(|s| lights::parse_color(Some(&s)).map(|rgb| rgb.hex())));
+                let layout_changed = keymap != self.settings.keymap;
+                // Muscle memory no longer matches the keys: never stay armed through that.
+                if layout_changed && self.armed {
+                    self.disarm("The key layout changed");
+                }
+                self.settings.keymap = keymap;
+                self.settings.key_colors = colors;
                 self.save_settings();
-                if self.pad.claimed {
+                self.journal_event(
+                    "keys_changed",
+                    None,
+                    json!({ "keymap": self.settings.keymap, "colors": self.settings.key_colors }),
+                );
+                if self.pad.claimed && layout_changed {
                     let _ = self.pad_out.try_send(PadOut::Claim(self.labels()));
                 }
+                self.pad.lights = None; // resend with the new colours
                 Ok(Value::Null)
             }
             UiCmd::SetWatchlist(list) => {
@@ -1487,6 +1602,7 @@ impl Desk {
         let sym = &self.settings.symbol;
         let quote = self.quotes.get(sym).cloned();
         let now = Utc::now();
+        let live = self.live_positions();
         DeskView {
             venue: VenueView {
                 kind: self.venue_kind,
@@ -1519,8 +1635,15 @@ impl Desk {
             quote,
             last_trade: self.trades.get(sym).cloned(),
             stale: self.is_stale(),
-            position: self.positions.iter().find(|p| &p.symbol == sym).cloned(),
-            positions: self.positions.clone(),
+            position: live.iter().find(|p| &p.symbol == sym).cloned(),
+            position_mark: self
+                .positions
+                .iter()
+                .find(|p| &p.symbol == sym)
+                .map(|p| self.live_mark(p).1),
+            positions: live.clone(),
+            equity_live: self.live_equity(),
+            session_realized: self.session_realized.round_dp(2),
             open_orders: self.open_orders.clone(),
             recent: self.recent.clone(),
             armed: self.armed,
@@ -1574,6 +1697,19 @@ impl Desk {
         self.dirty = false;
         self.last_emit = Instant::now();
     }
+}
+
+/// "+$12.30" / "−$4.05" for toasts.
+fn money(v: Decimal) -> String {
+    let v = v.round_dp(2);
+    let sign = if v > Decimal::ZERO {
+        "+"
+    } else if v < Decimal::ZERO {
+        "−"
+    } else {
+        ""
+    };
+    format!("{sign}${:.2}", v.abs())
 }
 
 fn status_str(s: OrderStatus) -> &'static str {

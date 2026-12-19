@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Lock, ShieldAlert, Unlock, X } from 'lucide-react';
+import { GripHorizontal, Lock, RotateCcw, ShieldAlert, Unlock, X } from 'lucide-react';
 import { Button, Chip, Keycap, KeyRow, Odometer, Segmented, cx, price, qty, sign, usd } from '@click/ui';
-import { ACTION_LABEL, api, hex, screenLights, type Action, type DeskView, type SizeMode } from '../api';
+import { ACTION_LABEL, actionColor, api, hex, screenLights, type Action, type DeskView, type SizeMode } from '../api';
 import s from './DeskPanel.module.css';
 
 type Run = (f: () => Promise<unknown>, ok?: string) => Promise<void>;
@@ -41,6 +41,8 @@ function ArmSwitch({ d, run }: { d: DeskView; run: Run }) {
   );
 }
 
+const MARK_LABEL: Record<string, string> = { mid: 'live mid', last: 'last trade', broker: 'broker price' };
+
 function PositionCard({ d }: { d: DeskView }) {
   const p = d.position;
   const q = Number(p?.qty ?? 0);
@@ -48,27 +50,47 @@ function PositionCard({ d }: { d: DeskView }) {
   const pl = p?.unrealized_pl ?? null;
   const tone = sign(pl);
   const entry = Number(p?.avg_entry_price ?? 0);
-  const cur = Number(p?.current_price ?? 0);
-  const movePct = entry > 0 && q !== 0 ? ((cur - entry) / entry) * (q > 0 ? 1 : -1) : null;
+  const mark = Number(p?.current_price ?? 0);
+  const movePct = entry > 0 && q !== 0 ? ((mark - entry) / entry) * (q > 0 ? 1 : -1) : null;
+  const realized = d.session_realized;
+  const live = q !== 0 && d.position_mark === 'mid';
   return (
     <section className={cx(s.card, s.position, q > 0 && s.long, q < 0 && s.short)}>
       <header>
         <span className={s.cardLabel}>Position · {d.symbol}</span>
-        <span className={cx(s.side, q > 0 && s.sideLong, q < 0 && s.sideShort)}>{side}</span>
+        <span className={s.posHeadRight}>
+          {q !== 0 && (
+            <span className={cx(s.liveTag, live && s.liveOn)} title={`Unrealized P&L marked at the ${MARK_LABEL[d.position_mark ?? 'broker']} on every update`}>
+              <i />
+              {live ? 'LIVE' : (MARK_LABEL[d.position_mark ?? 'broker'] ?? '').toUpperCase()}
+            </span>
+          )}
+          <span className={cx(s.side, q > 0 && s.sideLong, q < 0 && s.sideShort)}>{side}</span>
+        </span>
       </header>
       <div className={cx(s.pl, tone > 0 && s.gain, tone < 0 && s.loss)}>
         <Odometer text={q === 0 ? '$0.00' : usd(pl, { sign: true })} />
       </div>
+      <div className={s.plSub}>
+        {q === 0 ? (
+          <span>No position in {d.symbol}</span>
+        ) : (
+          <>
+            <span className={cx(movePct !== null && movePct > 0 && s.gain, movePct !== null && movePct < 0 && s.loss)}>
+              {movePct === null ? '—' : `${movePct >= 0 ? '+' : '−'}${Math.abs(movePct * 100).toFixed(2)}%`}
+            </span>
+            <span>
+              {qty(Math.abs(q).toString())} @ {price(p?.avg_entry_price)} → {price(p?.current_price)}
+            </span>
+          </>
+        )}
+      </div>
       <div className={s.posGrid}>
-        <span>Qty</span>
-        <b>{q === 0 ? '—' : qty(Math.abs(q).toString())}</b>
-        <span>Entry</span>
-        <b>{q === 0 ? '—' : price(p?.avg_entry_price)}</b>
         <span>Value</span>
         <b>{q === 0 ? '—' : usd(p?.market_value)}</b>
-        <span>Move</span>
-        <b className={cx(movePct !== null && movePct > 0 && s.gain, movePct !== null && movePct < 0 && s.loss)}>
-          {movePct === null ? '—' : `${movePct >= 0 ? '+' : '−'}${Math.abs(movePct * 100).toFixed(2)}%`}
+        <span>Session</span>
+        <b className={cx(Number(realized) > 0 && s.gain, Number(realized) < 0 && s.loss)} title="Profit and loss locked in by closing fills since the desk connected">
+          {usd(realized, { sign: true })}
         </b>
       </div>
     </section>
@@ -81,38 +103,223 @@ function sizeCaption(d: DeskView): string {
   return `${v} ${d.asset?.class === 'crypto' ? 'units' : 'sh'}`;
 }
 
+const HOVER_OPEN_MS = 650;
+const HOVER_CLOSE_MS = 220;
+const SWATCHES = ['#00ff46', '#ff190f', '#e6e6e6', '#0a84ff', '#ffd60a', '#bf5af2', '#ff9f0a', '#64d2ff', '#ff2d92'];
+const ACTIONS: Action[] = ['buy', 'sell', 'flatten'];
+
+type Colors = [string | null, string | null, string | null];
+
 function Keys({ d, run }: { d: DeskView; run: Run }) {
   const frame = d.pad.claimed && d.pad.lights ? d.pad.lights : screenLights(d);
   const q = Number(d.position?.qty ?? 0);
+  const pl = d.position?.unrealized_pl;
+  const km = d.settings.keymap;
+  const colors = d.settings.key_colors;
+  const [drag, setDrag] = useState<number | null>(null);
+  const [over, setOver] = useState<number | null>(null);
+  const [menu, setMenu] = useState<number | null>(null);
+  const openT = useRef<number | undefined>(undefined);
+  const closeT = useRef<number | undefined>(undefined);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(openT.current);
+      window.clearTimeout(closeT.current);
+    },
+    [],
+  );
+
   const caption = (a: Action) => {
-    if (a === 'flatten') return q === 0 ? 'flat' : `close ${qty(Math.abs(q).toString())}`;
+    if (a === 'flatten') return q === 0 ? 'flat' : `close ${qty(Math.abs(q).toString())} · ${usd(pl, { sign: true })}`;
     if (a === 'buy' && q < 0) return `cover ${sizeCaption(d)}`;
     if (a === 'sell' && q > 0) return `reduce ${sizeCaption(d)}`;
     return sizeCaption(d);
   };
+
+  const save = (next: [Action, Action, Action], nextColors: Colors, ok?: string) => run(() => api.setKeys(next, nextColors), ok);
+
+  const swap = (a: number, b: number) => {
+    if (a === b || Number.isNaN(a)) return;
+    const next = [...km] as [Action, Action, Action];
+    const nextColors = [...colors] as Colors;
+    [next[a], next[b]] = [next[b]!, next[a]!];
+    [nextColors[a], nextColors[b]] = [nextColors[b]!, nextColors[a]!];
+    void save(next, nextColors, `Key ${a + 1} is now ${ACTION_LABEL[next[a]!]}, key ${b + 1} is now ${ACTION_LABEL[next[b]!]}`);
+  };
+
+  const hoverIn = (i: number) => {
+    window.clearTimeout(closeT.current);
+    if (drag !== null) return;
+    if (menu !== null) {
+      setMenu(i); // already open: follow the pointer
+      return;
+    }
+    window.clearTimeout(openT.current);
+    openT.current = window.setTimeout(() => setMenu(i), HOVER_OPEN_MS);
+  };
+  const hoverOut = () => {
+    window.clearTimeout(openT.current);
+    closeT.current = window.setTimeout(() => setMenu(null), HOVER_CLOSE_MS);
+  };
+  const keepOpen = () => window.clearTimeout(closeT.current);
+
   return (
     <section className={s.keys}>
-      <KeyRow>
-        {d.settings.keymap.map((a, i) => (
-          <Keycap
-            key={i}
-            size="lg"
-            label={ACTION_LABEL[a]}
-            caption={caption(a)}
-            color={hex(frame.colors[i]!)}
-            pattern={frame.pattern}
-            pressed={d.pad.pressed[i]}
-            disabled={!d.armed}
-            onClick={() => void run(() => api.act(a, 'click'))}
-            title={`${ACTION_LABEL[a]} (${['Alt+B', 'Alt+S', 'Alt+F'][['buy', 'sell', 'flatten'].indexOf(a)]})`}
-          />
-        ))}
-      </KeyRow>
+      <div className={s.keyStage} onMouseLeave={hoverOut}>
+        <KeyRow>
+          {km.map((a, i) => (
+            <div
+              key={i}
+              className={cx(s.slot, drag === i && s.dragging, drag !== null && drag !== i && over === i && s.dropTarget)}
+              draggable
+              onDragStart={(e) => {
+                window.clearTimeout(openT.current);
+                setMenu(null);
+                setDrag(i);
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', String(i));
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (over !== i) setOver(i);
+              }}
+              onDragLeave={() => setOver((o) => (o === i ? null : o))}
+              onDrop={(e) => {
+                e.preventDefault();
+                swap(Number(e.dataTransfer.getData('text/plain')), i);
+                setDrag(null);
+                setOver(null);
+              }}
+              onDragEnd={() => {
+                setDrag(null);
+                setOver(null);
+              }}
+              onMouseEnter={() => hoverIn(i)}
+            >
+              <Keycap
+                size="lg"
+                label={ACTION_LABEL[a]}
+                caption={caption(a)}
+                color={hex(frame.colors[i]!)}
+                pattern={frame.pattern}
+                pressed={d.pad.pressed[i]}
+                selected={menu === i}
+                dimmed={!d.armed}
+                onClick={() => {
+                  window.clearTimeout(openT.current);
+                  setMenu(null);
+                  void run(() => api.act(a, 'click'));
+                }}
+                title={`Key ${i + 1}: ${ACTION_LABEL[a]} · drag to swap, hover to change`}
+              />
+              <span className={s.grip} aria-hidden>
+                <GripHorizontal size={12} />
+              </span>
+            </div>
+          ))}
+        </KeyRow>
+        <AnimatePresence>
+          {menu !== null && (
+            <KeyMenu
+              key="menu"
+              index={menu}
+              action={km[menu]!}
+              color={colors[menu] ?? null}
+              positionQty={q}
+              armed={d.armed}
+              onEnter={keepOpen}
+              onLeave={hoverOut}
+              onAction={(act) => {
+                if (act === km[menu]) return;
+                const next = [...km] as [Action, Action, Action];
+                next[menu] = act;
+                void save(next, colors, `Key ${menu + 1} now ${ACTION_LABEL[act]}`);
+              }}
+              onColor={(c) => {
+                const nextColors = [...colors] as Colors;
+                nextColors[menu] = c;
+                void save(km, nextColors);
+              }}
+            />
+          )}
+        </AnimatePresence>
+      </div>
       <p className={s.hint}>
         <kbd>Alt</kbd>+<kbd>B</kbd> buy · <kbd>Alt</kbd>+<kbd>S</kbd> sell · <kbd>Alt</kbd>+<kbd>F</kbd> flat · <kbd>Esc</kbd> safe
         {d.pad.claimed ? ' · pad live' : ''}
       </p>
     </section>
+  );
+}
+
+function KeyMenu(props: {
+  index: number;
+  action: Action;
+  color: string | null;
+  positionQty: number;
+  armed: boolean;
+  onEnter: () => void;
+  onLeave: () => void;
+  onAction: (a: Action) => void;
+  onColor: (c: string | null) => void;
+}) {
+  const { index, action, color, positionQty } = props;
+  const current = color ?? hex(actionColor(action, positionQty));
+  return (
+    <motion.div
+      className={s.menu}
+      style={{ '--arrow': `${(index + 0.5) * 33.333}%` } as React.CSSProperties}
+      initial={{ opacity: 0, y: -6, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: -4, scale: 0.98 }}
+      transition={{ type: 'spring', stiffness: 520, damping: 34 }}
+      onMouseEnter={props.onEnter}
+      onMouseLeave={props.onLeave}
+      role="dialog"
+      aria-label={`Key ${index + 1} settings`}
+    >
+      <header>
+        <b>Key {index + 1}</b>
+        <span>the {['left', 'middle', 'right'][index]} key on the pad</span>
+      </header>
+      <div className={s.menuRow}>
+        <span className={s.menuLabel}>Does</span>
+        <div className={s.menuActions}>
+          {ACTIONS.map((a) => (
+            <button key={a} className={cx(s.menuAction, a === action && s.menuActionOn, s[`ma_${a}`])} onClick={() => props.onAction(a)}>
+              {ACTION_LABEL[a]}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className={s.menuRow}>
+        <span className={s.menuLabel}>Colour</span>
+        <div className={s.menuSwatches}>
+          {SWATCHES.map((c) => (
+            <button
+              key={c}
+              className={cx(s.menuSwatch, current.toLowerCase() === c && s.menuSwatchOn)}
+              style={{ background: c, color: c }}
+              aria-label={`Colour ${c}`}
+              onClick={() => props.onColor(c)}
+            />
+          ))}
+          <label className={s.menuCustom} title="Any colour">
+            <input type="color" value={current} onChange={(e) => props.onColor(e.target.value)} />
+          </label>
+          {color && (
+            <button className={s.menuReset} onClick={() => props.onColor(null)} title="Back to the action's colour">
+              <RotateCcw size={12} />
+            </button>
+          )}
+        </div>
+      </div>
+      <p className={s.menuNote}>
+        Drag keys to swap them. {props.armed ? 'Changing what a key does makes the desk safe.' : 'The pad lights this colour while armed.'}
+      </p>
+    </motion.div>
   );
 }
 
@@ -155,7 +362,11 @@ function SizePicker({ d, run }: { d: DeskView; run: Run }) {
         </form>
       </div>
       <p className={s.sizeNote}>
-        {touch > 0 && size.mode === 'units' ? `≈ ${usd(est.toFixed(2))} at the ask` : size.mode === 'notional' && touch > 0 ? `≈ ${(est / touch).toFixed(crypto ? 6 : 0)} ${crypto ? 'units' : 'shares'}` : ' '}
+        {touch > 0 && size.mode === 'units'
+          ? `≈ ${usd(est.toFixed(2))} at the ask`
+          : size.mode === 'notional' && touch > 0
+            ? `≈ ${(est / touch).toFixed(crypto ? 6 : 0)} ${crypto ? 'units' : 'shares'}`
+            : ' '}
         {' · '}max {usd(d.settings.risk.max_order_notional)} per order
       </p>
     </section>

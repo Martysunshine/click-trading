@@ -541,7 +541,7 @@ function SettingsTab({ st, run }: { st: WidgetState; run: Run }) {
             <dt>Layers</dt>
             <dd>{st.device.layers} (layer 5 is reserved for Click Trading)</dd>
             <dt>Serial</dt>
-            <dd>…{st.device.serial_tail}</dd>
+            <dd>{st.device.serial_tail}…</dd>
           </dl>
         ) : (
           <p className={s.muted}>Not connected.</p>

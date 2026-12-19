@@ -38,6 +38,8 @@ pub struct DeskSettings {
     pub unit_presets: Vec<String>,
     pub notional_presets: Vec<String>,
     pub keymap: [Action; 3],
+    /// Colour per physical key as "#rrggbb"; `None` uses the action's colour.
+    pub key_colors: [Option<String>; 3],
     pub risk: RiskConfig,
     pub timeframe: String,
     pub theme: String,
@@ -65,6 +67,7 @@ impl Default for DeskSettings {
                 .map(String::from)
                 .to_vec(),
             keymap: [Action::Buy, Action::Sell, Action::Flatten],
+            key_colors: [None, None, None],
             risk: RiskConfig::default(),
             timeframe: "1Min".into(),
             theme: "dark".into(),

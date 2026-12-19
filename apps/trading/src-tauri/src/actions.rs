@@ -298,6 +298,29 @@ pub fn plan(action: Action, size: Size, risk: &RiskConfig, ctx: &Context) -> Res
     }))
 }
 
+/// P&L locked in by a fill against a position (signed qty, average entry). Only the part of the
+/// fill that reduces the position counts; a fill that opens or adds returns `None`.
+pub fn realized_pnl(
+    position_qty: Decimal,
+    avg_entry: Decimal,
+    side: Side,
+    fill_qty: Decimal,
+    fill_price: Decimal,
+) -> Option<Decimal> {
+    let reduces = (position_qty > Decimal::ZERO && side == Side::Sell)
+        || (position_qty < Decimal::ZERO && side == Side::Buy);
+    if !reduces {
+        return None;
+    }
+    let closed = fill_qty.min(position_qty.abs());
+    let direction = if position_qty > Decimal::ZERO {
+        Decimal::ONE
+    } else {
+        Decimal::NEGATIVE_ONE
+    };
+    Some((fill_price - avg_entry) * closed * direction)
+}
+
 /// US pre-market and after-hours: weekdays 04:00-20:00 New York time.
 pub fn in_extended_window(now: DateTime<Utc>) -> bool {
     use chrono::{Datelike, Timelike, Weekday};
@@ -564,6 +587,34 @@ mod tests {
     fn flatten_is_always_a_plan() {
         let t = T::new(stock("AAPL"), dec!(0), dec!(0));
         assert_eq!(t.run(Action::Flatten, units(dec!(1))), Ok(Plan::Flatten));
+    }
+
+    #[test]
+    fn realized_pnl_counts_only_the_closing_part() {
+        // Long 10 @ 100, sell 4 @ 103: +12.
+        assert_eq!(
+            realized_pnl(dec!(10), dec!(100), Side::Sell, dec!(4), dec!(103)),
+            Some(dec!(12))
+        );
+        // Short 5 @ 400, buy 5 @ 401.50: -7.50.
+        assert_eq!(
+            realized_pnl(dec!(-5), dec!(400), Side::Buy, dec!(5), dec!(401.50)),
+            Some(dec!(-7.50))
+        );
+        // A fill bigger than the position only realizes the position's size.
+        assert_eq!(
+            realized_pnl(dec!(3), dec!(10), Side::Sell, dec!(8), dec!(11)),
+            Some(dec!(3))
+        );
+        // Opening or adding realizes nothing.
+        assert_eq!(
+            realized_pnl(dec!(0), dec!(0), Side::Buy, dec!(1), dec!(5)),
+            None
+        );
+        assert_eq!(
+            realized_pnl(dec!(2), dec!(5), Side::Buy, dec!(1), dec!(6)),
+            None
+        );
     }
 
     #[test]

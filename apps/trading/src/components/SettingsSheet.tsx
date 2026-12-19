@@ -163,7 +163,7 @@ function PadSection({ d, run }: { d: DeskView; run: Run }) {
   const setKey = (i: number, a: Action) => {
     const next = [...km] as [Action, Action, Action];
     next[i] = a;
-    void run(() => api.setKeymap(next));
+    void run(() => api.setKeys(next, d.settings.key_colors));
   };
   return (
     <section className={s.section}>

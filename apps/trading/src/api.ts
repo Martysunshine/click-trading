@@ -35,6 +35,8 @@ export interface DeskSettings {
   unit_presets: string[];
   notional_presets: string[];
   keymap: [Action, Action, Action];
+  /** Colour per physical key ("#rrggbb"); null uses the action's colour. */
+  key_colors: [string | null, string | null, string | null];
   risk: RiskConfig;
   timeframe: Timeframe;
   theme: string;
@@ -166,8 +168,12 @@ export interface DeskView {
   last_trade: Trade | null;
   quote_age_ms: number | null;
   stale: boolean;
+  /** Marked to live prices on every quote. */
   position: Position | null;
+  position_mark: 'mid' | 'last' | 'broker' | null;
   positions: Position[];
+  equity_live: string | null;
+  session_realized: string;
   open_orders: Order[];
   recent: OrderRow[];
   armed: boolean;
@@ -214,7 +220,8 @@ export const api = {
   cancelOrder: (id: string) => invoke('cancel_order', { id }),
   cancelAll: () => invoke('cancel_all'),
   setRisk: (risk: RiskConfig) => invoke('set_risk', { risk }),
-  setKeymap: (keymap: [Action, Action, Action]) => invoke('set_keymap', { keymap }),
+  setKeys: (keymap: [Action, Action, Action], colors: [string | null, string | null, string | null]) =>
+    invoke('set_keys', { keymap, colors }),
   setWatchlist: (symbols: string[]) => invoke('set_watchlist', { symbols }),
   setPrefs: (theme: string, releasePadWhenUnfocused: boolean, timeframe: string) =>
     invoke('set_prefs', { theme, releasePadWhenUnfocused, timeframe }),
@@ -232,14 +239,30 @@ export const ACTION_LABEL: Record<Action, string> = { buy: 'BUY', sell: 'SELL', 
 
 export const hex = (c: Rgb) => `#${[c.r, c.g, c.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 
+export function rgb(h: string): Rgb {
+  const n = parseInt(h.replace('#', ''), 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
+const GREEN = { r: 0, g: 255, b: 70 };
+const RED = { r: 255, g: 25, b: 15 };
+
+/** A key's armed colour: the chosen one, else its action's (flatten shows the position side). */
+export function actionColor(a: Action, positionQty: number): Rgb {
+  if (a === 'buy') return GREEN;
+  if (a === 'sell') return RED;
+  return positionQty > 0 ? GREEN : positionQty < 0 ? RED : { r: 200, g: 200, b: 200 };
+}
+
 /** Same scheme the desk sends to the pad (lights.rs), for when no pad is attached. */
 export function screenLights(d: DeskView): LightFrame {
   const amber = { r: 255, g: 140, b: 0 };
   if (!d.armed) return { colors: [amber, amber, amber], pattern: 'solid' };
   if (d.stale) return { colors: [amber, amber, amber], pattern: 'off' };
   const q = Number(d.position?.qty ?? 0);
-  const flat = q > 0 ? { r: 0, g: 255, b: 70 } : q < 0 ? { r: 255, g: 25, b: 15 } : { r: 200, g: 200, b: 200 };
-  const c = (a: Action): Rgb => (a === 'buy' ? { r: 0, g: 255, b: 70 } : a === 'sell' ? { r: 255, g: 25, b: 15 } : flat);
-  const [a, b, x] = d.settings.keymap;
-  return { colors: [c(a), c(b), c(x)], pattern: d.pending > 0 ? 'pulse' : 'solid' };
+  const colors = d.settings.keymap.map((a, i) => {
+    const custom = d.settings.key_colors[i];
+    return custom ? rgb(custom) : actionColor(a, q);
+  }) as [Rgb, Rgb, Rgb];
+  return { colors, pattern: d.pending > 0 ? 'pulse' : 'solid' };
 }

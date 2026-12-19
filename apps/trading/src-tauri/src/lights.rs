@@ -1,8 +1,9 @@
 //! What the pad's lights say about the desk. Pure: desk state in, one light frame out.
 //!
 //! - Safe (not armed): all keys dim amber.
-//! - Armed: each key glows its action colour (buy green, sell red); the flatten key shows the
-//!   position: white when flat, green when long, red when short.
+//! - Armed: each key glows its own colour if one was chosen, otherwise its action colour (buy
+//!   green, sell red); a flatten key without a chosen colour shows the position: white when
+//!   flat, green when long, red when short.
 //! - An order in flight: breathing. A fill: one bright flash. A rejection: fast red blink.
 //! - Armed but the price feed is stale: lights off (nothing should be pressed now).
 
@@ -31,6 +32,13 @@ pub struct LightInputs {
     pub stale: bool,
     pub blip: Option<Blip>,
     pub keymap: [Action; 3],
+    /// Colours chosen per physical key; `None` uses the action's colour.
+    pub custom: [Option<Rgb>; 3],
+}
+
+/// "#rrggbb" -> colour (None for anything else).
+pub fn parse_color(s: Option<&str>) -> Option<Rgb> {
+    s.and_then(Rgb::parse_hex)
 }
 
 pub fn frame(i: &LightInputs) -> LightFrame {
@@ -56,11 +64,16 @@ pub fn frame(i: &LightInputs) -> LightFrame {
     } else {
         WHITE.scaled(45)
     };
-    let colors = i.keymap.map(|a| match a {
+    let mut colors = i.keymap.map(|a| match a {
         Action::Buy => GREEN,
         Action::Sell => RED,
         Action::Flatten => flat_color,
     });
+    for (c, custom) in colors.iter_mut().zip(i.custom) {
+        if let Some(rgb) = custom {
+            *c = rgb;
+        }
+    }
     let pattern = if i.blip == Some(Blip::Fill) {
         LightPattern::Flash
     } else if i.pending {
@@ -84,7 +97,26 @@ mod tests {
             stale: false,
             blip: None,
             keymap: [Action::Buy, Action::Sell, Action::Flatten],
+            custom: [None; 3],
         }
+    }
+
+    #[test]
+    fn chosen_colours_win_when_armed_but_not_when_safe() {
+        let blue = Rgb::new(0, 80, 255);
+        let f = frame(&LightInputs {
+            custom: [None, Some(blue), None],
+            ..base()
+        });
+        assert_eq!(f.colors, [GREEN, blue, WHITE.scaled(45)]);
+        let safe = frame(&LightInputs {
+            armed: false,
+            custom: [Some(blue); 3],
+            ..base()
+        });
+        assert!(safe.colors.iter().all(|c| *c == AMBER.scaled(22)));
+        assert_eq!(parse_color(Some("#0050ff")), Some(blue));
+        assert_eq!(parse_color(Some("nope")), None);
     }
 
     #[test]

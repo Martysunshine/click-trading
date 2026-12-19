@@ -188,6 +188,8 @@
 .posGrid {
   display: grid;
   grid-template-columns: auto 1fr auto 1fr;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--hairline);
   gap: 4px 10px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -202,11 +204,281 @@
   text-align: right;
 }
 
+.posHeadRight {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.liveTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+
+.liveTag i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+
+.liveOn {
+  color: var(--accent-ink);
+}
+
+.liveOn i {
+  background: var(--accent);
+  box-shadow: 0 0 6px var(--accent);
+  animation: livePulse 1.4s ease-in-out infinite;
+}
+
+@keyframes livePulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.plSub {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: -4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Keys */
 .keys {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.keyStage {
+  position: relative;
+  z-index: 5;
+}
+
+.slot {
+  position: relative;
+  border-radius: 16px;
+  transition:
+    opacity var(--t-fast) var(--ease-out),
+    transform var(--t-fast) var(--ease-out),
+    box-shadow var(--t-fast) var(--ease-out);
+}
+
+.slot[draggable='true'] {
+  cursor: grab;
+}
+
+.slot:active {
+  cursor: grabbing;
+}
+
+.dragging {
+  opacity: 0.35;
+  transform: scale(0.94);
+}
+
+.dropTarget {
+  transform: scale(1.04);
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 0 22px var(--accent-wash);
+}
+
+.grip {
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: rgba(245, 245, 247, 0.25);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease-out);
+}
+
+.slot:hover .grip {
+  opacity: 1;
+}
+
+/* Hover menu: what a key does and its colour. */
+.menu {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface-3);
+  box-shadow: var(--shadow-float), inset 0 0 0 0.5px var(--hairline-strong);
+}
+
+.menu::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  left: var(--arrow);
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  transform: rotate(45deg);
+  background: var(--surface-3);
+  box-shadow: -0.5px -0.5px 0 var(--hairline-strong);
+}
+
+.menu header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.menu header b {
+  font-size: 14px;
+}
+
+.menu header span {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.menuRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.menuLabel {
+  width: 50px;
+  flex: none;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.menuActions {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  flex: 1;
+}
+
+.menuAction {
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--fill);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition:
+    background var(--t-fast) var(--ease-out),
+    color var(--t-fast) var(--ease-out);
+}
+
+.menuAction:hover {
+  background: var(--fill-strong);
+  color: var(--ink);
+}
+
+.menuActionOn.ma_buy {
+  background: var(--gain-wash);
+  color: var(--gain);
+  box-shadow: inset 0 0 0 1px var(--gain-mark);
+}
+
+.menuActionOn.ma_sell {
+  background: var(--loss-wash);
+  color: var(--loss);
+  box-shadow: inset 0 0 0 1px var(--loss-mark);
+}
+
+.menuActionOn.ma_flatten {
+  background: var(--fill-strong);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink-3);
+}
+
+.menuSwatches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+}
+
+.menuSwatch,
+.menuCustom {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  transition: transform var(--t-fast) var(--ease-out);
+}
+
+.menuSwatch:hover,
+.menuCustom:hover {
+  transform: scale(1.15);
+}
+
+.menuSwatchOn {
+  box-shadow:
+    0 0 0 2px var(--surface-3),
+    0 0 0 4px var(--ink),
+    0 0 10px currentColor;
+}
+
+.menuCustom {
+  position: relative;
+  overflow: hidden;
+  background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red);
+}
+
+.menuCustom input {
+  position: absolute;
+  inset: -6px;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.menuReset {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--fill);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.menuReset:hover {
+  background: var(--fill-strong);
+  color: var(--ink);
+}
+
+.menuNote {
+  font-size: 11px;
+  color: var(--ink-3);
 }
 
 .hint {

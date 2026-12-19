@@ -41,7 +41,7 @@ export function TopBar({ d, onSettings }: { d: DeskView; onSettings: () => void 
       <div className={s.money}>
         <div className={s.stat}>
           <span>Equity</span>
-          <b>{usd(d.account?.equity)}</b>
+          <b title="Marked to live prices">{usd(d.equity_live ?? d.account?.equity)}</b>
         </div>
         <div className={s.stat}>
           <span>Today</span>

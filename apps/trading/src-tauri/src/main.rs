@@ -109,11 +109,12 @@ async fn set_risk(state: tauri::State<'_, AppState>, risk: RiskConfig) -> Result
 }
 
 #[tauri::command]
-async fn set_keymap(
+async fn set_keys(
     state: tauri::State<'_, AppState>,
     keymap: [Action; 3],
+    colors: [Option<String>; 3],
 ) -> Result<Value, String> {
-    ask(&state, UiCmd::SetKeymap(keymap)).await
+    ask(&state, UiCmd::SetKeys { keymap, colors }).await
 }
 
 #[tauri::command]
@@ -247,7 +248,7 @@ fn main() {
             cancel_order,
             cancel_all,
             set_risk,
-            set_keymap,
+            set_keys,
             set_watchlist,
             set_prefs,
             import_stockbot,

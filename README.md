@@ -3,11 +3,15 @@
 Fast manual trading driven by a 3-key USB macro pad (a SayoDevice 1x3P, "the clicker"), plus a
 desktop widget that sets the pad's keys and lights.
 
-| App | What it is | Status |
-| --- | --- | --- |
-| **Click Trading** (`apps/trading`) | Real-time trading desk: pick an instrument, go long or short, flatten in one press. Alpaca **paper** account only. | in progress |
-| **Click Widget** (`apps/widget`) | Tray app with a pop-up panel: what each key does and how it lights up when Click Trading is not in control. Owns the pad. | in progress |
-| `clicker` CLI (`tools/clicker-cli`) | Probe, back up and restore the pad. | done |
+| App | What it is |
+| --- | --- |
+| **Click Trading** (`apps/trading`) | Real-time trading desk: pick an instrument, go long or short, flatten in one press. Alpaca **paper** account, or a built-in simulator with no account. |
+| **Click Widget** (`apps/widget`) | Tray app with a pop-up panel: what each key does and how it lights up when Click Trading is not in control. Owns the pad. |
+| `clicker` CLI (`tools/clicker-cli`) | Probe, back up and restore the pad. |
+
+Documentation: [user guide](docs/user-guide.md) · [safety rules](docs/safety.md) ·
+[the pad](docs/device.md) · [journal export](docs/export.md) ·
+[relationship with trading-stockbot](docs/stockbot.md) · [building and shipping](docs/release.md)
 
 ## Safety first
 

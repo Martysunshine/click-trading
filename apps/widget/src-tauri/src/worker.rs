@@ -137,6 +137,16 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Short, distinctive id for a pad: SayoDevice serials end in padding (`…FFFFFFFF00`), so use
+/// the start.
+fn serial_id(serial: &str) -> String {
+    serial
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect()
+}
+
 impl Worker {
     pub fn new(
         jobs: Receiver<Job>,
@@ -289,17 +299,8 @@ impl Worker {
     /// The first time a given pad is seen, keep a backup of how it was.
     fn ensure_auto_backup(&mut self) {
         let Some(pad) = self.pad.as_mut() else { return };
-        let tail: String = pad
-            .found
-            .serial
-            .chars()
-            .rev()
-            .take(6)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        let path = backups_dir().join(format!("first-seen-{tail}.clicker-backup.json"));
+        let id = serial_id(&pad.found.serial);
+        let path = backups_dir().join(format!("first-seen-{id}.clicker-backup.json"));
         if path.exists() {
             return;
         }
@@ -711,16 +712,7 @@ impl Worker {
             connected: self.pad.is_some(),
             device: self.pad.as_ref().map(|p| DeviceView {
                 name: p.found.product.clone(),
-                serial_tail: p
-                    .found
-                    .serial
-                    .chars()
-                    .rev()
-                    .take(6)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect(),
+                serial_tail: serial_id(&p.found.serial),
                 model_code: p.info.model_code,
                 firmware: p.info.firmware,
                 layers: self.keys.first().map_or(0, |k| k.layers.len()),

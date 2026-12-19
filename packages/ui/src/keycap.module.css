@@ -19,6 +19,7 @@
   --led: transparent;
   position: relative;
   display: block;
+  width: 100%;
   aspect-ratio: 1;
   border: 0;
   padding: 0;
@@ -107,6 +108,14 @@ button.key {
 
 .disabled {
   opacity: 0.45;
+}
+
+.dimmed .cap {
+  color: rgba(245, 245, 247, 0.45);
+}
+
+.dimmed .label {
+  opacity: 0.7;
 }
 
 .label {

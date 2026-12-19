@@ -20,6 +20,7 @@
         "minHeight": 700,
         "center": true,
         "maximized": true,
+        "dragDropEnabled": false,
         "backgroundColor": "#000000"
       }
     ],
