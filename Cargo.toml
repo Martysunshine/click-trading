@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/clicker",
+    "crates/broker",
+    "crates/journal",
     "tools/clicker-cli",
     "apps/widget/src-tauri",
 ]

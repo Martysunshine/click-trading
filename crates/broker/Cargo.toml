@@ -1,0 +1,23 @@
+[package]
+name = "broker"
+description = "Broker abstraction for Click Trading: Alpaca paper adapter and a deterministic simulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+tracing = { workspace = true }
+async-trait = "0.1"
+futures-util = "0.3"
+rust_decimal = { version = "1", features = ["serde-with-str"] }
+rust_decimal_macros = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "native-tls", "http2"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+url = "2"
