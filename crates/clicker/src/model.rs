@@ -201,6 +201,12 @@ impl KeyAction {
     pub const MODE_FN: u8 = 0x80;
     pub const MODE_SW: u8 = 0x81;
 
+    /// Control-option operations the pad performs itself ("按键数据" sheet, mode 0x3F).
+    pub const OP_LIGHTS_TOGGLE: u8 = 0x03;
+    pub const OP_BRIGHTNESS_DOWN: u8 = 0x10;
+    pub const OP_BRIGHTNESS_UP: u8 = 0x11;
+    pub const OP_EFFECT_NEXT: u8 = 0x14;
+
     fn parse(b: &[u8]) -> Self {
         Self {
             mode: b[0],
@@ -238,6 +244,31 @@ impl KeyAction {
         }
     }
 
+    /// A control operation the pad performs itself (brightness, lights on/off).
+    pub fn control(op: u8) -> Self {
+        Self {
+            mode: Self::MODE_CONTROL,
+            reserved: [0; 3],
+            val: [op, 0, 0, 0],
+        }
+    }
+
+    pub fn control_name(op: u8) -> String {
+        match op {
+            0x00 => "Restart pad".into(),
+            0x01 => "Lights on".into(),
+            0x02 => "Lights off".into(),
+            Self::OP_LIGHTS_TOGGLE => "Lights on/off".into(),
+            Self::OP_BRIGHTNESS_DOWN => "Brightness down".into(),
+            Self::OP_BRIGHTNESS_UP => "Brightness up".into(),
+            0x12 => "Effect speed down".into(),
+            0x13 => "Effect speed up".into(),
+            Self::OP_EFFECT_NEXT => "Next light effect".into(),
+            0xF0..=0xF7 => format!("Profile {}", op - 0xF0 + 1),
+            o => format!("control op 0x{o:02X}"),
+        }
+    }
+
     /// Does nothing when pressed (mode 0 with no modifier and no key).
     pub fn none() -> Self {
         Self {
@@ -262,7 +293,7 @@ impl KeyAction {
                 keycodes::chord(v[0], &v[1..2]),
                 keycodes::chord(v[2], &v[3..4])
             ),
-            Self::MODE_CONTROL => format!("control op 0x{:02X}", v[0]),
+            Self::MODE_CONTROL => Self::control_name(v[0]),
             Self::MODE_FN => format!("FN layer {}", v[0]),
             Self::MODE_SW => format!("switch to layer {}", v[0]),
             m => format!(

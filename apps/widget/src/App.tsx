@@ -1,51 +1,26 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Archive, Keyboard, Layers, Power, RefreshCw, RotateCcw, Save, Settings as Gear, X } from 'lucide-react';
-import { Button, Chip, Field, KeyRow, Keycap, Pill, Segmented, cx } from '@click/ui';
-import {
-  api,
-  chordFromEvent,
-  effectOf,
-  hex,
-  isNothing,
-  ledLook,
-  media,
-  nothing,
-  rgb,
-  speedOf,
-  withEffect,
-  type Effect,
-  type KeyAction,
-  type LedAction,
-  type WidgetState,
-} from './api';
+import { Archive, Keyboard, Layers, Pin, PinOff, Power, RefreshCw, RotateCcw, Save, Settings as Gear, Sun, X } from 'lucide-react';
+import { Button, Field, KeyRow, Keycap, Pill, Segmented, cx } from '@click/ui';
+import { ActionPicker } from './ActionPicker';
+import { api, effectOf, hex, ledLook, rgb, speedOf, withEffect, type Effect, type LedAction, type PanelPrefs, type WidgetState } from './api';
 import s from './App.module.css';
 
-type Tab = 'keys' | 'profiles' | 'settings';
+type Tab = 'keys' | 'combos' | 'profiles' | 'settings';
 
 const SWATCHES = ['#0a84ff', '#30d158', '#ff453a', '#ffd60a', '#bf5af2', '#ff9f0a', '#64d2ff', '#f5f5f7', '#404040', '#000000'];
-const PRESETS: [string, string][] = [
-  ['Copy', 'Ctrl+C'],
-  ['Paste', 'Ctrl+V'],
-  ['Cut', 'Ctrl+X'],
-  ['Undo', 'Ctrl+Z'],
-  ['Redo', 'Ctrl+Y'],
-  ['Enter', 'Enter'],
-  ['Esc', 'Esc'],
-  ['F13', 'F13'],
-  ['F14', 'F14'],
-  ['F15', 'F15'],
-];
 
 export function App() {
   const [st, setSt] = useState<WidgetState | null>(null);
   const [tab, setTab] = useState<Tab>('keys');
   const [sel, setSel] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [panel, setPanel] = useState<PanelPrefs | null>(null);
   const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null);
 
   useEffect(() => {
     void api.getState().then((x) => x && setSt(x));
+    void api.getPanel().then(setPanel);
     const un = api.onState(setSt);
     return () => void un.then((f) => f());
   }, []);
@@ -74,23 +49,32 @@ export function App() {
 
   const claimed = st?.claimed ?? null;
   const locked = !st?.connected || !!claimed;
+  const pinned = !!panel?.pinned;
 
   return (
     <div className={s.panel}>
       <header className={s.head} data-tauri-drag-region>
         <div className={s.brand} data-tauri-drag-region>
-          <span className={s.logo} aria-hidden>
+          <span className={s.logo} aria-hidden data-tauri-drag-region>
             <i />
             <i />
             <i />
           </span>
           <div data-tauri-drag-region>
-            <h1>Click Widget</h1>
-            <p>{st?.device ? `${st.device.name} · fw ${st.device.firmware}` : 'Looking for the pad…'}</p>
+            <h1 data-tauri-drag-region>Click Widget</h1>
+            <p data-tauri-drag-region>{st?.device ? `${st.device.name} · fw ${st.device.firmware}` : 'Looking for the pad…'}</p>
           </div>
         </div>
         <div className={s.headRight}>
           <StatusPill st={st} />
+          <button
+            className={cx(s.iconBtn, pinned && s.iconBtnOn)}
+            onClick={() => void api.setPinned(!pinned).then(setPanel)}
+            aria-pressed={pinned}
+            title={pinned ? 'Unpin: back to a tray pop-up' : 'Pin here: stays on screen where you put it (drag the header to move)'}
+          >
+            {pinned ? <Pin size={15} /> : <PinOff size={15} />}
+          </button>
           <button className={s.iconBtn} onClick={() => void api.hide()} aria-label="Hide" title="Hide">
             <X size={15} />
           </button>
@@ -103,7 +87,8 @@ export function App() {
           value={tab}
           onChange={setTab}
           options={[
-            { value: 'keys', label: 'Keys & lights' },
+            { value: 'keys', label: 'Keys' },
+            { value: 'combos', label: 'Combos' },
             { value: 'profiles', label: 'Profiles' },
             { value: 'settings', label: 'Settings' },
           ]}
@@ -134,7 +119,17 @@ export function App() {
           </motion.div>
         )}
 
+        {st?.widget_mode && !claimed && (
+          <div className={s.modeNote}>
+            <i className={s.pcDot} />
+            <span>
+              Click Widget is running the keys (PC actions or combos are set). On other computers the pad does its saved actions.
+            </span>
+          </div>
+        )}
+
         {tab === 'keys' && st && <KeysTab st={st} sel={sel} setSel={setSel} locked={locked} run={run} />}
+        {tab === 'combos' && st && <CombosTab st={st} locked={locked} run={run} />}
         {tab === 'profiles' && st && <ProfilesTab st={st} locked={locked} run={run} />}
         {tab === 'settings' && st && <SettingsTab st={st} run={run} />}
       </main>
@@ -187,6 +182,30 @@ function StatusPill({ st }: { st: WidgetState | null }) {
 
 type Run = (f: () => Promise<unknown>, ok?: string) => Promise<void>;
 
+const FRIENDLY: Record<string, string> = {
+  'Ctrl+C': 'Copy',
+  'Ctrl+V': 'Paste',
+  'Ctrl+X': 'Cut',
+  'Ctrl+Z': 'Undo',
+  'Ctrl+Y': 'Redo',
+  'Ctrl+S': 'Save',
+  'Ctrl+A': 'Select all',
+  'Ctrl+Shift+Esc': 'Task Mgr',
+  'Win+L': 'Lock',
+  'Win+Shift+S': 'Snip',
+  'Win+V': 'Clipboard',
+  'Win+D': 'Desktop',
+  'Win+E': 'Explorer',
+  'Win+R': 'Run',
+};
+
+function shortLabel(d: string) {
+  if (d === 'nothing') return '—';
+  if (FRIENDLY[d]) return FRIENDLY[d];
+  if (d.startsWith('media: ')) return d.slice(7);
+  return d.replace('Ctrl+', 'Ctrl ').replace('Shift+', 'Shift ').replace('Alt+', 'Alt ').replace('Win+', 'Win ');
+}
+
 function KeysTab({ st, sel, setSel, locked, run }: { st: WidgetState; sel: number; setSel: (n: number) => void; locked: boolean; run: Run }) {
   const key = st.keys[sel];
   const led = st.leds[sel];
@@ -200,23 +219,15 @@ function KeysTab({ st, sel, setSel, locked, run }: { st: WidgetState; sel: numbe
           const l = st.leds[i];
           if (st.claimed) {
             const c = tl?.colors[i];
-            return (
-              <Keycap
-                key={i}
-                label={st.claimed[i]}
-                caption={`K${i + 1}`}
-                color={c ? hex(c) : '#000000'}
-                pattern={tl?.pattern ?? 'off'}
-                pressed={st.pressed[i]}
-              />
-            );
+            return <Keycap key={i} label={st.claimed[i]} caption={`K${i + 1}`} color={c ? hex(c) : '#000000'} pattern={tl?.pattern ?? 'off'} pressed={st.pressed[i]} />;
           }
-          const look = l ? ledLook(l.action, st.pressed[i] ?? false) : { color: '#000000', pattern: 'off' as const };
+          const look = l ? ledLook({ ...l.action, color: l.shown }, st.pressed[i] ?? false) : { color: '#000000', pattern: 'off' as const };
+          const label = k ? (k.pc_describe ?? shortLabel(k.describe)) : '—';
           return (
             <Keycap
               key={i}
-              label={k ? shortLabel(k.describe) : '—'}
-              caption={k && FRIENDLY[k.describe] ? k.describe : `K${i + 1}`}
+              label={label}
+              caption={k?.pc_action ? `K${i + 1} · PC` : k && FRIENDLY[k.describe] ? k.describe : `K${i + 1}`}
               color={look.color}
               pattern={look.pattern}
               pressed={st.pressed[i]}
@@ -228,9 +239,26 @@ function KeysTab({ st, sel, setSel, locked, run }: { st: WidgetState; sel: numbe
         })}
       </KeyRow>
 
+      {!st.claimed && st.connected && <BrightnessCard value={st.brightness} locked={locked} run={run} />}
+
       {key && led && !st.claimed && (
         <motion.div key={sel} className={s.editor} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18 }}>
-          <KeyEditor index={sel} action={key.action} describe={key.describe} locked={locked} run={run} />
+          <section className={s.section}>
+            <div className={s.sectionHead}>
+              <h2>Key {sel + 1} does</h2>
+            </div>
+            <ActionPicker
+              mode="key"
+              pad={key.action}
+              pc={key.pc_action}
+              describe={key.pc_action ? (key.pc_describe ?? '') : key.describe}
+              elsewhere={key.describe}
+              locked={locked}
+              run={run}
+              onPad={(a) => api.setKey(sel, a)}
+              onPc={(a) => api.setPcAction(sel, a)}
+            />
+          </section>
           <LightEditor index={sel} action={led.action} locked={locked} run={run} />
         </motion.div>
       )}
@@ -238,108 +266,22 @@ function KeysTab({ st, sel, setSel, locked, run }: { st: WidgetState; sel: numbe
   );
 }
 
-const FRIENDLY: Record<string, string> = {
-  'Ctrl+C': 'Copy',
-  'Ctrl+V': 'Paste',
-  'Ctrl+X': 'Cut',
-  'Ctrl+Z': 'Undo',
-  'Ctrl+Y': 'Redo',
-  'Ctrl+S': 'Save',
-  'Ctrl+A': 'Select all',
-};
-
-function shortLabel(d: string) {
-  if (d === 'nothing') return '—';
-  if (FRIENDLY[d]) return FRIENDLY[d];
-  if (d.startsWith('media: ')) return d.slice(7);
-  return d.replace('Ctrl+', 'Ctrl ').replace('Shift+', 'Shift ').replace('Alt+', 'Alt ').replace('Win+', 'Win ');
-}
-
-type Kind = 'shortcut' | 'media' | 'nothing';
-function kindOf(a: KeyAction): Kind {
-  if (isNothing(a)) return 'nothing';
-  if (a.mode === 0x03) return 'media';
-  return 'shortcut';
-}
-
-function KeyEditor({ index, action, describe, locked, run }: { index: number; action: KeyAction; describe: string; locked: boolean; run: Run }) {
-  const [kind, setKind] = useState<Kind>(kindOf(action));
-  const [recording, setRecording] = useState(false);
-  const [catalog, setCatalog] = useState<{ code: number; name: string }[]>([]);
-  useEffect(() => setKind(kindOf(action)), [action]);
-  useEffect(() => void api.mediaCatalog().then(setCatalog), []);
-
-  const setShortcut = (text: string) => run(async () => api.setKey(index, await api.parseShortcut(text)), `K${index + 1} → ${text}`);
-
-  useEffect(() => {
-    if (!recording) return;
-    const onKey = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
-      const chord = chordFromEvent(e);
-      setRecording(false);
-      if (chord) void setShortcut(chord);
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recording]);
-
+/** Dims all three lights together; saved to the pad with "Save to pad". */
+function BrightnessCard({ value, locked, run }: { value: number; locked: boolean; run: Run }) {
+  const [v, setV] = useState(value);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => setV(value), [value]);
+  const send = (n: number) => {
+    setV(n);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => void run(() => api.setBrightness(n)), 120);
+  };
   return (
-    <section className={s.section}>
-      <div className={s.sectionHead}>
-        <h2>Key {index + 1} does</h2>
-        <Segmented<Kind>
-          size="sm"
-          label="Key action type"
-          value={kind}
-          onChange={(k) => {
-            setKind(k);
-            if (k === 'nothing') void run(() => api.setKey(index, nothing()));
-          }}
-          options={[
-            { value: 'shortcut', label: 'Shortcut' },
-            { value: 'media', label: 'Media' },
-            { value: 'nothing', label: 'Nothing' },
-          ]}
-        />
-      </div>
-
-      {kind === 'shortcut' && (
-        <>
-          <button className={cx(s.record, recording && s.recording)} disabled={locked} onClick={() => setRecording((r) => !r)}>
-            {recording ? 'Press the shortcut…' : describe === 'nothing' ? 'Click, then press a shortcut' : describe}
-          </button>
-          <div className={s.chips}>
-            {PRESETS.map(([name, chord]) => (
-              <Chip key={name} onClick={locked ? undefined : () => void setShortcut(chord)} active={describe === chord}>
-                {name}
-              </Chip>
-            ))}
-          </div>
-        </>
-      )}
-
-      {kind === 'media' && (
-        <select
-          className="input"
-          disabled={locked}
-          value={action.mode === 0x03 ? action.val[0] : ''}
-          onChange={(e) => void run(() => api.setKey(index, media(Number(e.target.value))))}
-        >
-          <option value="" disabled>
-            Choose a media action
-          </option>
-          {catalog.map((m) => (
-            <option key={m.code} value={m.code}>
-              {m.name}
-            </option>
-          ))}
-        </select>
-      )}
-
-      {kind === 'nothing' && <p className={s.muted}>This key sends nothing.</p>}
+    <section className={cx(s.section, s.brightness)}>
+      <Sun size={15} />
+      <span className={s.brightLabel}>Brightness</span>
+      <input type="range" min={0} max={100} step={5} value={v} disabled={locked} onChange={(e) => send(Number(e.target.value))} aria-label="Pad light brightness" />
+      <b className={s.brightValue}>{v}%</b>
     </section>
   );
 }
@@ -421,6 +363,56 @@ function LightEditor({ index, action, locked, run }: { index: number; action: Le
   );
 }
 
+const COMBOS: number[][] = [
+  [0, 1],
+  [1, 2],
+  [0, 2],
+  [0, 1, 2],
+];
+
+function CombosTab({ st, locked, run }: { st: WidgetState; locked: boolean; run: Run }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const byKey = useMemo(() => new Map(st.combos.map((c) => [c.keys.join('+'), c])), [st.combos]);
+  return (
+    <>
+      <p className={s.intro}>
+        Press two or all three keys together for an extra action. Click Widget detects combos, so it has to be running; while any combo
+        is set, single presses still do their normal action.
+      </p>
+      {COMBOS.map((keys) => {
+        const id = keys.join('+');
+        const c = byKey.get(id);
+        const isOpen = open === id;
+        return (
+          <section key={id} className={cx(s.section, s.comboRow)}>
+            <button className={s.comboHead} onClick={() => setOpen(isOpen ? null : id)} aria-expanded={isOpen}>
+              <span className={s.comboKeys}>
+                {[0, 1, 2].map((k) => (
+                  <i key={k} className={cx(keys.includes(k) && s.comboKeyOn)} />
+                ))}
+              </span>
+              <span className={s.comboName}>{keys.map((k) => `K${k + 1}`).join(' + ')}</span>
+              <span className={cx(s.comboWhat, !c && s.muted)}>{c ? c.describe : 'Not set'}</span>
+            </button>
+            {isOpen && (
+              <ActionPicker
+                mode="combo"
+                pad={null}
+                pc={c?.action ?? null}
+                describe={c?.describe ?? ''}
+                locked={locked}
+                run={run}
+                onPad={() => Promise.resolve()}
+                onPc={(a) => api.setCombo(keys, a)}
+              />
+            )}
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
 function ProfilesTab({ st, locked, run }: { st: WidgetState; locked: boolean; run: Run }) {
   const [name, setName] = useState('');
   const backups = useMemo(() => st.backups.slice(0, 6), [st.backups]);
@@ -459,6 +451,7 @@ function ProfilesTab({ st, locked, run }: { st: WidgetState; locked: boolean; ru
             Save current
           </Button>
         </form>
+        <p className={s.muted}>A profile keeps the keys, lights, brightness, PC actions and combos.</p>
       </section>
 
       <section className={s.section}>
@@ -497,9 +490,15 @@ function SettingsTab({ st, run }: { st: WidgetState; run: Run }) {
       <section className={s.section}>
         <Toggle
           label="Start with Windows"
-          hint="Keeps your key mapping and the trading hand-off available after a restart."
+          hint="Keeps your key mapping, PC actions and the trading hand-off available after a restart."
           on={!!autostart}
           onChange={(on) => void run(async () => setAutostart(await api.setAutostart(on)))}
+        />
+        <Toggle
+          label="Pop up when the pad is plugged in"
+          hint="Opens this panel whenever you connect the clicker while Click Widget is running."
+          on={st.settings.show_on_plug}
+          onChange={(on) => void set({ show_on_plug: on })}
         />
         <Toggle label="Light theme" on={st.settings.theme === 'light'} onChange={(on) => void set({ theme: on ? 'light' : 'dark' })} />
       </section>
@@ -539,7 +538,7 @@ function SettingsTab({ st, run }: { st: WidgetState; run: Run }) {
             <dt>Firmware</dt>
             <dd>{st.device.firmware}</dd>
             <dt>Layers</dt>
-            <dd>{st.device.layers} (layer 5 is reserved for Click Trading)</dd>
+            <dd>{st.device.layers} (4 is used for PC actions, 5 for Click Trading)</dd>
             <dt>Serial</dt>
             <dd>{st.device.serial_tail}…</dd>
           </dl>

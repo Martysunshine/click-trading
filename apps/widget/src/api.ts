@@ -34,13 +34,41 @@ export interface Settings {
   lights_follow_layer: boolean;
   trading_brightness: number;
   theme: string;
+  show_on_plug: boolean;
+}
+
+/** Actions Click Widget performs on this PC (apps/widget/src-tauri/src/hostactions.rs). */
+export type PcAction =
+  | { kind: 'keys'; modifiers: number; keys: number[] }
+  | { kind: 'media'; code: number }
+  | { kind: 'dev'; id: string }
+  | { kind: 'run'; command: string; admin: boolean; keep_open: boolean }
+  | { kind: 'open'; target: string }
+  | { kind: 'brightness'; step: number };
+
+export interface DevPreset {
+  id: string;
+  group: string;
+  label: string;
+  detail: string;
+  admin: boolean;
+}
+
+export interface PanelPrefs {
+  pinned: boolean;
+  x: number | null;
+  y: number | null;
 }
 
 export interface WidgetState {
   connected: boolean;
   device: { name: string; serial_tail: string; model_code: number; firmware: number; layers: number } | null;
-  keys: { index: number; action: KeyAction; describe: string }[];
-  leds: { index: number; action: LedAction }[];
+  keys: { index: number; action: KeyAction; describe: string; pc_action: PcAction | null; pc_describe: string | null }[];
+  leds: { index: number; action: LedAction; shown: Rgb }[];
+  combos: { keys: number[]; action: PcAction; describe: string }[];
+  brightness: number;
+  widget_mode: boolean;
+  plug_seq: number;
   dirty: boolean;
   trading_connected: boolean;
   claimed: [string, string, string] | null;
@@ -56,6 +84,13 @@ export const api = {
   getState: () => invoke<WidgetState | null>('get_state'),
   setKey: (key: number, action: KeyAction) => invoke('set_key', { key, action }),
   setLed: (key: number, action: LedAction) => invoke('set_led', { key, action }),
+  setPcAction: (key: number, action: PcAction | null) => invoke('set_pc_action', { key, action }),
+  setCombo: (keys: number[], action: PcAction | null) => invoke('set_combo', { keys, action }),
+  setBrightness: (pct: number) => invoke('set_brightness', { pct }),
+  tryAction: (action: PcAction) => invoke('try_action', { action }),
+  devCatalog: () => invoke<DevPreset[]>('dev_catalog'),
+  getPanel: () => invoke<PanelPrefs>('get_panel'),
+  setPinned: (pinned: boolean) => invoke<PanelPrefs>('set_pinned', { pinned }),
   save: () => invoke('save_device'),
   revert: () => invoke('revert_device'),
   backupNow: () => invoke<string>('backup_now'),
@@ -79,6 +114,16 @@ export const api = {
 export const MODE_DEFAULT = 0x00;
 export const MODE_KEYBOARD = 0x01;
 export const MODE_MEDIA = 0x03;
+export const MODE_CONTROL = 0x3f;
+
+/** Things the pad does by itself (firmware control options). */
+export const PAD_CONTROLS: { op: number; label: string }[] = [
+  { op: 0x11, label: 'Brightness up' },
+  { op: 0x10, label: 'Brightness down' },
+  { op: 0x03, label: 'Lights on/off' },
+  { op: 0x14, label: 'Next light effect' },
+];
+export const control = (op: number): KeyAction => ({ mode: MODE_CONTROL, reserved: [0, 0, 0], val: [op, 0, 0, 0] });
 
 export const isNothing = (a: KeyAction) => a.mode === MODE_DEFAULT && a.val.every((v) => v === 0);
 export const nothing = (): KeyAction => ({ mode: MODE_DEFAULT, reserved: [0, 0, 0], val: [0, 0, 0, 0] });

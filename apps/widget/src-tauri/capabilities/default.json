@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The widget panel: events from the device worker and its own commands",
+  "description": "The widget panel: events from the device worker, its own commands, and dragging the frameless panel by its header",
   "windows": ["panel"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

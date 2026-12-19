@@ -15,10 +15,45 @@ Click Widget lives in the system tray (the three-key icon). Click the icon to op
   - *Light:* colour, Steady / Breathe / Blink, what a press does (light up, go dark), speed.
 - Changes are **live on the pad immediately but not saved**: unplugging the pad undoes them.
   Press **Save to pad** to keep them, or **Revert** to undo.
-- **Profiles** keep named key-and-light sets on this PC; **Backups** snapshot the whole pad.
-  The first time the widget sees a pad it backs it up automatically
-  (`%APPDATA%\click-trading\backups\first-seen-*.clicker-backup.json`).
-- **Settings:** start with Windows, light/dark theme, trading-light brightness.
+- **Brightness** dims all three lights together. It is saved to the pad with *Save to pad*.
+- **Move and pin:** drag the panel by its header. The pin button keeps it on screen where you
+  put it (and remembers the spot); unpinned, it is a tray pop-up that hides when you click away.
+- **Profiles** keep named sets on this PC (keys, lights, brightness, PC actions, combos);
+  **Backups** snapshot the whole pad. The first time the widget sees a pad it backs it up
+  automatically (`%APPDATA%\click-trading\backups\first-seen-*.clicker-backup.json`).
+- **Settings:** start with Windows, pop up when the pad is plugged in, light/dark theme,
+  trading-light brightness.
+
+### What a key can do
+
+| Kind | Examples | Works on other computers? |
+| --- | --- | --- |
+| Shortcut | Copy, Paste, Task Manager (Ctrl+Shift+Esc), Lock (Win+L), Snip, Clipboard history, F13-F15, anything you record | Yes: stored on the pad |
+| Media | Volume, play/pause, next track, calculator, browser keys | Yes: stored on the pad |
+| Pad | Brightness up/down, lights on/off, next light effect | Yes: the pad does it itself |
+| Developer | Terminal, Terminal/PowerShell/CMD as administrator, Claude Code, Task Manager, Device Manager, Services, Event Viewer, environment variables, edit hosts (admin), flush DNS, VS Code, restart Explorer | No: Click Widget runs it on this PC |
+| Run | Your own command (optionally as administrator, window kept open), or open any program, folder or link | No: Click Widget runs it on this PC |
+
+Every Developer and Run action has a ▶ button to try it before assigning it.
+
+### Combos
+
+The **Combos** tab sets an action for K1+K2, K2+K3, K1+K3 and all three together. Press the
+keys within about 70 ms of each other.
+
+Combos and PC actions need Click Widget, because the pad's firmware can't do them. While any
+are set, Click Widget switches the pad to a silent layer, reads the presses itself and performs
+every action, including single presses (shortcuts are typed for you). Your saved mapping stays
+on the pad's first layer, so on another computer, or with Click Widget closed, the pad does its
+saved shortcuts and media keys. Saving always happens with the first layer active, so the pad
+never wakes up silent elsewhere.
+
+### Plugging the pad into another computer
+
+Click Widget is a program on this PC; it doesn't travel with the pad. What you **saved to the
+pad** (shortcuts, media keys, pad actions, lights, brightness) works on any computer without
+installing anything. Developer, Run and combo actions need Click Widget installed and running on
+that computer.
 
 Keep the vendor's own web configurator closed while Click Widget runs.
 

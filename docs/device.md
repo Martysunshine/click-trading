@@ -94,6 +94,19 @@ LEDs, layer 0: static `#404040`, lit while the key is held. Layers 1-4: off.
    If the colours do not appear, set `lights_follow_layer = false` in the widget settings and the
    widget will drive layer-0 LED slots instead (restoring them on release).
 
+## Layers as the apps use them
+
+| Layer (0-based) | Used for |
+| --- | --- |
+| 0 | Your mapping: what the pad does by itself, on any computer |
+| 1-2 | Untouched (factory: digits 1/2/3 on layer 1) |
+| 3 | Click Widget's PC actions and combos: keys silent, lights mirrored from layer 0 |
+| 4 | Click Trading: keys silent, live trading lights |
+
+Brightness is applied by scaling each key's colour (the firmware's global brightness command
+`0x26` is not implemented on firmware 2202); the pad's own control actions (brightness up/down,
+lights on/off, mode `0x3F`) can still be put on a key.
+
 ## How the apps use the pad
 
 - **Normal mode** (Click Trading not connected): layer 0 holds the user's mapping, edited in Click

@@ -4,11 +4,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod hostactions;
+mod panel;
 mod pipe;
 mod worker;
 
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clicker::ipc::{DeviceSummary, ToTrading};
 use clicker::keycodes;
@@ -20,11 +22,25 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Rect, WebviewWindow, 
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 use config::Settings;
+use hostactions::{DevPreset, PcAction};
+use panel::PanelPrefs;
 use worker::{Cmd, Job, WidgetState, Worker};
+
+/// A freshly shown panel ignores losing focus for this long (Windows may not hand focus over).
+const BLUR_GRACE: Duration = Duration::from_millis(500);
+
+struct Panel {
+    prefs: PanelPrefs,
+    shown_at: Instant,
+    last_saved: Instant,
+}
+
+type SharedPanel = Arc<Mutex<Panel>>;
 
 struct AppState {
     jobs: Mutex<mpsc::Sender<Job>>,
     last: Arc<Mutex<Option<WidgetState>>>,
+    panel: SharedPanel,
 }
 
 /// Send a job to the device worker and wait for its answer off the async runtime.
@@ -66,6 +82,40 @@ async fn set_led(
     action: LedAction,
 ) -> Result<Value, String> {
     call(state, Cmd::SetLed { key, action }).await
+}
+
+#[tauri::command]
+async fn set_pc_action(
+    state: tauri::State<'_, AppState>,
+    key: u8,
+    action: Option<PcAction>,
+) -> Result<Value, String> {
+    call(state, Cmd::SetPcAction { key, action }).await
+}
+
+#[tauri::command]
+async fn set_combo(
+    state: tauri::State<'_, AppState>,
+    keys: Vec<u8>,
+    action: Option<PcAction>,
+) -> Result<Value, String> {
+    call(state, Cmd::SetCombo { keys, action }).await
+}
+
+#[tauri::command]
+async fn set_brightness(state: tauri::State<'_, AppState>, pct: u8) -> Result<Value, String> {
+    call(state, Cmd::SetBrightness(pct)).await
+}
+
+/// Run an action now, to try it out.
+#[tauri::command]
+async fn try_action(state: tauri::State<'_, AppState>, action: PcAction) -> Result<Value, String> {
+    call(state, Cmd::TryAction(action)).await
+}
+
+#[tauri::command]
+fn dev_catalog() -> Vec<DevPreset> {
+    hostactions::catalog()
 }
 
 #[tauri::command]
@@ -151,6 +201,36 @@ fn set_autostart(app: AppHandle, on: bool) -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn get_panel(state: tauri::State<'_, AppState>) -> PanelPrefs {
+    state
+        .panel
+        .lock()
+        .map(|p| p.prefs.clone())
+        .unwrap_or_default()
+}
+
+/// Pin the panel where it is (stays on screen) or turn it back into a tray pop-up.
+#[tauri::command]
+fn set_pinned(app: AppHandle, state: tauri::State<'_, AppState>, pinned: bool) -> PanelPrefs {
+    let mut p = match state.panel.lock() {
+        Ok(p) => p,
+        Err(_) => return PanelPrefs::default(),
+    };
+    p.prefs.pinned = pinned;
+    if pinned {
+        if let Some(pos) = app
+            .get_webview_window("panel")
+            .and_then(|w| w.outer_position().ok())
+        {
+            p.prefs.x = Some(pos.x);
+            p.prefs.y = Some(pos.y);
+        }
+    }
+    p.prefs.save();
+    p.prefs.clone()
+}
+
+#[tauri::command]
 fn hide_panel(app: AppHandle) {
     if let Some(w) = app.get_webview_window("panel") {
         let _ = w.hide();
@@ -163,19 +243,20 @@ fn quit(app: AppHandle) {
     app.exit(0);
 }
 
-/// Give the keys back before the process goes away.
+/// Give the keys back and put the pad on its normal layer before the process goes away.
 fn shutdown(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         let (tx, rx) = mpsc::channel();
         if let Ok(jobs) = state.jobs.lock() {
             let _ = jobs.send(Job {
-                cmd: Cmd::Release {
-                    reason: "Click Widget quit".into(),
-                },
+                cmd: Cmd::Shutdown,
                 reply: Some(tx),
             });
         }
         let _ = rx.recv_timeout(Duration::from_secs(2));
+        if let Ok(p) = state.panel.lock() {
+            p.prefs.save();
+        }
     }
 }
 
@@ -208,13 +289,34 @@ fn place_near_tray(w: &WebviewWindow, rect: Option<Rect>) {
     let _ = w.set_position(PhysicalPosition::new(x, y));
 }
 
+/// Is a saved position still on some monitor (a screen may have been unplugged)?
+fn on_screen(w: &WebviewWindow, x: i32, y: i32) -> bool {
+    w.available_monitors().unwrap_or_default().iter().any(|m| {
+        let (mx, my) = (m.position().x, m.position().y);
+        let (mw, mh) = (m.size().width as i32, m.size().height as i32);
+        x >= mx - 40 && y >= my - 40 && x < mx + mw - 80 && y < my + mh - 80
+    })
+}
+
 fn show_panel(app: &AppHandle, rect: Option<Rect>) {
-    if let Some(w) = app.get_webview_window("panel") {
-        place_near_tray(&w, rect);
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+    let Some(w) = app.get_webview_window("panel") else {
+        return;
+    };
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if let Ok(mut p) = state.panel.lock() {
+        match (p.prefs.pinned, p.prefs.x, p.prefs.y) {
+            (true, Some(x), Some(y)) if on_screen(&w, x, y) => {
+                let _ = w.set_position(PhysicalPosition::new(x, y));
+            }
+            _ => place_near_tray(&w, rect),
+        }
+        p.shown_at = Instant::now();
     }
+    let _ = w.show();
+    let _ = w.unminimize();
+    let _ = w.set_focus();
 }
 
 fn toggle_panel(app: &AppHandle, rect: Option<Rect>) {
@@ -235,7 +337,7 @@ fn tray_tooltip(s: &WidgetState) -> String {
             "Click Widget: {}",
             s.keys
                 .iter()
-                .map(|k| k.describe.as_str())
+                .map(|k| k.pc_describe.clone().unwrap_or_else(|| k.describe.clone()))
                 .collect::<Vec<_>>()
                 .join(" · ")
         ),
@@ -257,9 +359,15 @@ fn main() {
             let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
             let (events_tx, _) = tokio::sync::broadcast::channel::<ToTrading>(256);
             let last: Arc<Mutex<Option<WidgetState>>> = Arc::new(Mutex::new(None));
+            let panel: SharedPanel = Arc::new(Mutex::new(Panel {
+                prefs: PanelPrefs::load(),
+                shown_at: Instant::now(),
+                last_saved: Instant::now(),
+            }));
 
             let handle = app.handle().clone();
             let last_for_emit = last.clone();
+            let last_plug = Arc::new(Mutex::new(0u64));
             let emit = Box::new(move |s: &WidgetState| {
                 if let Ok(mut l) = last_for_emit.lock() {
                     *l = Some(s.clone());
@@ -267,6 +375,15 @@ fn main() {
                 let _ = handle.emit("widget-state", s);
                 if let Some(t) = handle.tray_by_id("main") {
                     let _ = t.set_tooltip(Some(tray_tooltip(s)));
+                }
+                // A pad was plugged in while running: bring the panel up if wanted.
+                if let Ok(mut seen) = last_plug.lock() {
+                    if s.plug_seq > *seen {
+                        *seen = s.plug_seq;
+                        if s.settings.show_on_plug {
+                            show_panel(&handle, None);
+                        }
+                    }
                 }
             });
             let worker = Worker::new(jobs_rx, emit, events_tx.clone());
@@ -291,6 +408,7 @@ fn main() {
             app.manage(AppState {
                 jobs: Mutex::new(jobs_tx),
                 last,
+                panel: panel.clone(),
             });
 
             let menu = Menu::with_items(
@@ -331,11 +449,28 @@ fn main() {
 
             if let Some(w) = app.get_webview_window("panel") {
                 let w2 = w.clone();
+                let panel_ev = panel.clone();
                 w.on_window_event(move |ev| match ev {
                     WindowEvent::Focused(false) => {
-                        // A tray pop-up goes away when you click elsewhere.
-                        if !cfg!(debug_assertions) {
+                        // A tray pop-up goes away when you click elsewhere; a pinned one stays.
+                        let hide = panel_ev
+                            .lock()
+                            .map(|p| !p.prefs.pinned && p.shown_at.elapsed() > BLUR_GRACE)
+                            .unwrap_or(false);
+                        if hide {
                             let _ = w2.hide();
+                        }
+                    }
+                    WindowEvent::Moved(pos) => {
+                        if let Ok(mut p) = panel_ev.lock() {
+                            if p.prefs.pinned {
+                                p.prefs.x = Some(pos.x);
+                                p.prefs.y = Some(pos.y);
+                                if p.last_saved.elapsed() > Duration::from_millis(400) {
+                                    p.prefs.save();
+                                    p.last_saved = Instant::now();
+                                }
+                            }
                         }
                     }
                     WindowEvent::CloseRequested { api, .. } => {
@@ -344,7 +479,8 @@ fn main() {
                     }
                     _ => {}
                 });
-                if !minimized {
+                let pinned = panel.lock().map(|p| p.prefs.pinned).unwrap_or(false);
+                if !minimized || pinned {
                     show_panel(app.handle(), None);
                 }
             }
@@ -354,6 +490,11 @@ fn main() {
             get_state,
             set_key,
             set_led,
+            set_pc_action,
+            set_combo,
+            set_brightness,
+            try_action,
+            dev_catalog,
             save_device,
             revert_device,
             backup_now,
@@ -368,6 +509,8 @@ fn main() {
             media_catalog,
             get_autostart,
             set_autostart,
+            get_panel,
+            set_pinned,
             hide_panel,
             quit
         ])

@@ -3,9 +3,14 @@
 //! Runs on its own thread. Everything else (the panel UI, the pipe to Click Trading) sends it
 //! [`Job`]s and receives [`WidgetState`] snapshots and key events.
 //!
-//! Trading mode ("claimed"): switch the pad to the trading layer, whose keys are mapped to
-//! nothing, poll the physical key bitmap at 125 Hz and forward presses; lights are written into
-//! LED slots in RAM. Releasing switches back to layer 0. Flash is written only by `Save`.
+//! Layers on the pad:
+//! - **Layer 0** holds the mapping the pad performs by itself (and keeps on other computers).
+//! - **Layer 3** is used while Click Widget performs actions on the PC (developer tools, commands,
+//!   combos): its keys send nothing, Click Widget reads presses and acts. LED settings are
+//!   mirrored from layer 0 so the lights look the same.
+//! - **Layer 4** is Click Trading's: silent keys, live trading lights.
+//!
+//! Flash is written only by `Save`, always with layer 0 active.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
@@ -19,33 +24,68 @@ use clicker::v2::BroadcastItem;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::config::{backups_dir, Config, Profile, Settings};
+use crate::config::{backups_dir, Combo, Config, PadPrefs, Profile, Settings};
+use crate::hostactions::{self, Outcome, PcAction};
 
-/// Layer used in trading mode. Factory mapping leaves layers 2-4 empty; the widget reserves 4.
+/// Layer used while Click Widget performs actions on the PC.
+pub const WIDGET_LAYER: usize = 3;
+/// Layer used in trading mode. Factory mapping leaves layers 2-4 empty; the widget reserves 3-4.
 pub const TRADING_LAYER: usize = 4;
-const POLL_CLAIMED: Duration = Duration::from_millis(8);
+const POLL_FAST: Duration = Duration::from_millis(8);
 const POLL_IDLE: Duration = Duration::from_millis(40);
 const RECONNECT_EVERY: Duration = Duration::from_secs(3);
 const FLASH_FOR: Duration = Duration::from_millis(160);
+/// Keys pressed within this window count as pressed together.
+const CHORD_WINDOW: Duration = Duration::from_millis(70);
 
 pub type Reply = Sender<Result<Value, String>>;
 
 pub enum Cmd {
-    SetKey { key: u8, action: KeyAction },
-    SetLed { key: u8, action: LedAction },
+    SetKey {
+        key: u8,
+        action: KeyAction,
+    },
+    SetLed {
+        key: u8,
+        action: LedAction,
+    },
+    SetPcAction {
+        key: u8,
+        action: Option<PcAction>,
+    },
+    SetCombo {
+        keys: Vec<u8>,
+        action: Option<PcAction>,
+    },
+    SetBrightness(u8),
+    TryAction(PcAction),
     Save,
     Revert,
     BackupNow,
-    Restore { path: PathBuf },
-    SaveProfile { name: String },
-    ApplyProfile { name: String },
-    DeleteProfile { name: String },
+    Restore {
+        path: PathBuf,
+    },
+    SaveProfile {
+        name: String,
+    },
+    ApplyProfile {
+        name: String,
+    },
+    DeleteProfile {
+        name: String,
+    },
     UpdateSettings(Settings),
     Refresh,
+    /// The app is quitting: hand the keys back and leave the pad on its normal layer.
+    Shutdown,
     // From Click Trading, via the pipe.
     TradingConnected(bool),
-    Claim { labels: [String; 3] },
-    Release { reason: String },
+    Claim {
+        labels: [String; 3],
+    },
+    Release {
+        reason: String,
+    },
     Lights(LightFrame),
 }
 
@@ -72,14 +112,28 @@ pub struct DeviceView {
 #[derive(Debug, Clone, Serialize)]
 pub struct KeyView {
     pub index: u8,
+    /// What the pad does by itself (layer 0), also on other computers.
     pub action: KeyAction,
     pub describe: String,
+    /// What Click Widget does instead on this PC, if set.
+    pub pc_action: Option<PcAction>,
+    pub pc_describe: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LedView {
     pub index: u8,
+    /// The light as chosen: colour at full brightness.
     pub action: LedAction,
+    /// The colour the pad actually shows (after brightness).
+    pub shown: Rgb,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ComboView {
+    pub keys: Vec<u8>,
+    pub action: PcAction,
+    pub describe: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -96,6 +150,10 @@ pub struct WidgetState {
     pub device: Option<DeviceView>,
     pub keys: Vec<KeyView>,
     pub leds: Vec<LedView>,
+    pub combos: Vec<ComboView>,
+    pub brightness: u8,
+    /// Click Widget is handling the keys (PC actions or combos are set).
+    pub widget_mode: bool,
     pub dirty: bool,
     pub trading_connected: bool,
     pub claimed: Option<[String; 3]>,
@@ -105,6 +163,8 @@ pub struct WidgetState {
     pub profiles: Vec<String>,
     pub backups: Vec<BackupEntry>,
     pub error: Option<String>,
+    /// Increments every time a pad is plugged in while the app runs (not at start-up).
+    pub plug_seq: u64,
 }
 
 pub struct Worker {
@@ -113,12 +173,14 @@ pub struct Worker {
     to_trading: tokio::sync::broadcast::Sender<ToTrading>,
     api: Option<HidApi>,
     pad: Option<Clicker>,
+    pad_id: String,
     keys: Vec<KeySlot>,
     leds: Vec<LedSlot>,
-    /// What was on the pad at connect or last save, for Revert.
-    saved: Option<(Vec<KeySlot>, Vec<LedSlot>)>,
+    /// What was on the pad at connect or last save, for Revert (with the per-pad prefs then).
+    saved: Option<(Vec<KeySlot>, Vec<LedSlot>, PadPrefs)>,
     dirty: bool,
     config: Config,
+    widget_mode: bool,
     trading_connected: bool,
     claimed: Option<[String; 3]>,
     /// LED slots before trading lights touched them, restored on release.
@@ -129,7 +191,14 @@ pub struct Worker {
     frame: Option<LightFrame>,
     flash_until: Option<Instant>,
     pressed: [bool; 3],
+    /// Combo detection: when the first key of a press went down, and which keys joined.
+    chord_start: Option<Instant>,
+    chord_mask: u8,
+    /// A press already fired; wait until every key is up before the next.
+    chord_done: bool,
     last_connect_try: Option<Instant>,
+    ever_connected: bool,
+    plug_seq: u64,
     error: Option<String>,
 }
 
@@ -147,6 +216,12 @@ fn serial_id(serial: &str) -> String {
         .collect()
 }
 
+fn mask_of(p: &[bool; 3]) -> u8 {
+    p.iter()
+        .enumerate()
+        .fold(0, |m, (i, &on)| if on { m | (1 << i) } else { m })
+}
+
 impl Worker {
     pub fn new(
         jobs: Receiver<Job>,
@@ -159,11 +234,13 @@ impl Worker {
             to_trading,
             api: None,
             pad: None,
+            pad_id: String::new(),
             keys: vec![],
             leds: vec![],
             saved: None,
             dirty: false,
             config: Config::load(),
+            widget_mode: false,
             trading_connected: false,
             claimed: None,
             led_snapshot: None,
@@ -172,7 +249,12 @@ impl Worker {
             frame: None,
             flash_until: None,
             pressed: [false; 3],
+            chord_start: None,
+            chord_mask: 0,
+            chord_done: false,
             last_connect_try: None,
+            ever_connected: false,
+            plug_seq: 0,
             error: None,
         }
     }
@@ -183,8 +265,8 @@ impl Worker {
             if self.pad.is_none() {
                 self.try_connect();
             }
-            let wait = if self.claimed.is_some() {
-                POLL_CLAIMED
+            let wait = if self.claimed.is_some() || self.widget_mode {
+                POLL_FAST
             } else {
                 POLL_IDLE
             };
@@ -199,8 +281,56 @@ impl Worker {
             }
             self.tick();
         }
-        // App is quitting: never leave the pad in trading mode.
-        self.release_internal("widget closed");
+        self.shutdown();
+    }
+
+    /// Never leave the pad in trading or widget mode when the app goes away.
+    fn shutdown(&mut self) {
+        self.release_internal("Click Widget closed");
+        if let Some(pad) = self.pad.as_mut() {
+            let _ = pad.set_layer(0);
+        }
+        self.widget_mode = false;
+    }
+
+    // -- per-pad preferences -----------------------------------------------------------------
+
+    fn prefs(&self) -> PadPrefs {
+        self.config
+            .pads
+            .get(&self.pad_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn prefs_mut(&mut self) -> &mut PadPrefs {
+        self.config.pads.entry(self.pad_id.clone()).or_default()
+    }
+
+    fn save_config(&mut self) -> Result<(), String> {
+        self.config.save().map_err(err)
+    }
+
+    /// The colour chosen for a key, at full brightness.
+    fn base_color(&self, i: usize) -> Rgb {
+        let fallback = self
+            .leds
+            .get(i)
+            .map(|l| l.layers[0].color)
+            .unwrap_or_default();
+        self.prefs().base_color(i).unwrap_or(fallback)
+    }
+
+    fn base_layer(&self) -> u8 {
+        if self.widget_mode {
+            WIDGET_LAYER as u8
+        } else {
+            0
+        }
+    }
+
+    fn layer_count(&self) -> usize {
+        self.keys.first().map_or(0, |k| k.layers.len())
     }
 
     // -- connection --------------------------------------------------------------------------
@@ -236,17 +366,26 @@ impl Worker {
                 self.publish();
             }
             Some(Ok(mut pad)) => {
-                // A previous session may have left trading mode on (crash, kill): reset it.
+                // A previous session may have left trading or widget mode on: reset it.
                 if pad.info.key_fn != 0 {
                     let _ = pad.set_layer(0);
                 }
+                self.pad_id = serial_id(&pad.found.serial);
                 self.pad = Some(pad);
+                self.widget_mode = false;
                 self.error = None;
+                if self.ever_connected {
+                    self.plug_seq += 1;
+                }
+                self.ever_connected = true;
                 match self.reload() {
                     Ok(()) => {
-                        self.saved = Some((self.keys.clone(), self.leds.clone()));
-                        self.dirty = false;
                         self.ensure_auto_backup();
+                        if let Err(e) = self.after_connect() {
+                            self.error = Some(e);
+                        }
+                        self.saved = Some((self.keys.clone(), self.leds.clone(), self.prefs()));
+                        self.dirty = false;
                     }
                     Err(e) => self.error = Some(e),
                 }
@@ -258,11 +397,33 @@ impl Worker {
         }
     }
 
+    /// Bring a freshly connected pad in line with what Click Widget remembers about it.
+    fn after_connect(&mut self) -> Result<(), String> {
+        let n = self.leds.len();
+        let colors: Vec<Rgb> = self.leds.iter().map(|l| l.layers[0].color).collect();
+        let prefs = self.prefs_mut();
+        if prefs.base_colors.len() < n {
+            // First time: the pad's colours are the chosen colours.
+            for (i, c) in colors.iter().enumerate() {
+                if prefs.base_color(i).is_none() {
+                    prefs.set_base_color(i, *c);
+                }
+            }
+        }
+        self.save_config()?;
+        if self.prefs().brightness != 100 {
+            self.apply_brightness()?;
+        }
+        self.sync_mode()
+    }
+
     fn on_device_error(&mut self, e: &DeviceError) {
         let gone = matches!(e, DeviceError::Hid(_) | DeviceError::Timeout { .. });
         if gone {
             self.pad = None;
             self.pressed = [false; 3];
+            self.widget_mode = false;
+            self.chord_start = None;
             if self.claimed.take().is_some() {
                 let _ = self.to_trading.send(ToTrading::Released {
                     reason: "the pad was unplugged".into(),
@@ -310,6 +471,150 @@ impl Worker {
         }
     }
 
+    // -- widget mode -------------------------------------------------------------------------
+
+    /// Enter or leave widget mode to match the settings. Trading mode takes precedence: the
+    /// layer is switched when the trading app releases the keys.
+    fn sync_mode(&mut self) -> Result<(), String> {
+        let want = self.prefs().needs_widget();
+        if self.pad.is_none() {
+            return Ok(());
+        }
+        if want && self.layer_count() <= WIDGET_LAYER {
+            return Err("This pad has no spare layer for PC actions and combos.".into());
+        }
+        if want {
+            // Silence the widget layer's keys and mirror the normal lights onto it.
+            let mirror: Vec<LedSlot> = self.leds.clone();
+            let pad = self.pad.as_mut().ok_or("The pad is not connected.")?;
+            for slot in &mut self.keys {
+                if slot.layers[WIDGET_LAYER] != KeyAction::none() {
+                    slot.layers[WIDGET_LAYER] = KeyAction::none();
+                    pad.write_key(slot).map_err(err)?;
+                }
+            }
+            for (slot, src) in self.leds.iter_mut().zip(mirror) {
+                if slot.layers[WIDGET_LAYER] != src.layers[0] {
+                    slot.layers[WIDGET_LAYER] = src.layers[0];
+                    pad.write_led(slot).map_err(err)?;
+                }
+            }
+        }
+        let changed = want != self.widget_mode;
+        self.widget_mode = want;
+        if changed && self.claimed.is_none() {
+            let layer = self.base_layer();
+            self.pad()?.set_layer(layer).map_err(err)?;
+        }
+        Ok(())
+    }
+
+    /// Write a layer-0 light, mirrored to the widget layer while in widget mode.
+    fn put_led(&mut self, i: usize, action: LedAction) -> Result<(), String> {
+        let mut slot = self.slot_led(i as u8)?;
+        slot.layers[0] = action;
+        if self.widget_mode && slot.layers.len() > WIDGET_LAYER {
+            slot.layers[WIDGET_LAYER] = action;
+        }
+        self.pad()?.write_led(&slot).map_err(err)?;
+        self.leds[i] = slot;
+        Ok(())
+    }
+
+    fn apply_brightness(&mut self) -> Result<(), String> {
+        let pct = self.prefs().brightness;
+        for i in 0..self.leds.len() {
+            let mut a = self.leds[i].layers[0];
+            a.color = self.base_color(i).scaled(pct);
+            if a != self.leds[i].layers[0] {
+                self.put_led(i, a)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn adjust_brightness(&mut self, step: i8) -> Result<(), String> {
+        let cur = self.prefs().brightness as i16;
+        let next = if step == 0 {
+            // Lights on/off.
+            if cur > 0 {
+                0
+            } else {
+                100
+            }
+        } else {
+            (cur + step as i16).clamp(0, 100)
+        };
+        self.prefs_mut().brightness = next as u8;
+        self.save_config()?;
+        self.apply_brightness()
+    }
+
+    /// Perform what a key or combo is set to do on this PC.
+    fn perform(&mut self, a: &PcAction) {
+        match hostactions::perform(a) {
+            Ok(Outcome::Done) => {}
+            Ok(Outcome::Brightness(step)) => {
+                if let Err(e) = self.adjust_brightness(step) {
+                    self.error = Some(e);
+                }
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Single key or combo, once the chord window has settled.
+    fn fire(&mut self, mask: u8) {
+        let prefs = self.prefs();
+        if mask.count_ones() >= 2 {
+            if let Some(Combo { action, .. }) = prefs.combo(mask).cloned() {
+                return self.perform(&action);
+            }
+        }
+        for i in 0..3usize {
+            if mask & (1 << i) == 0 {
+                continue;
+            }
+            let action = prefs.pc_action(i).cloned().or_else(|| {
+                self.keys
+                    .get(i)
+                    .and_then(|k| hostactions::from_key_action(&k.layers[0]))
+            });
+            if let Some(a) = action {
+                self.perform(&a);
+            }
+        }
+    }
+
+    /// Widget-mode key handling: wait a moment after the first key goes down so a second (or
+    /// third) can join and form a combo; fire once; ignore everything until all keys are up.
+    fn widget_keys(&mut self, before: u8, now: u8) {
+        if self.chord_done {
+            if now == 0 {
+                self.chord_done = false;
+            }
+            return;
+        }
+        let newly = now & !before;
+        if newly != 0 {
+            if self.chord_start.is_none() {
+                self.chord_start = Some(Instant::now());
+                self.chord_mask = 0;
+            }
+            self.chord_mask |= newly;
+        }
+        let Some(t0) = self.chord_start else { return };
+        let any_combos = !self.prefs().combos.is_empty();
+        let released = before & !now != 0;
+        if !any_combos || released || self.chord_mask == 0b111 || t0.elapsed() >= CHORD_WINDOW {
+            let mask = self.chord_mask;
+            self.chord_start = None;
+            self.chord_mask = 0;
+            self.chord_done = now != 0;
+            self.fire(mask);
+        }
+    }
+
     // -- periodic work ----------------------------------------------------------------------
 
     fn tick(&mut self) {
@@ -332,6 +637,7 @@ impl Worker {
                         _ => {}
                     }
                 }
+                let before = mask_of(&self.pressed);
                 if now != self.pressed {
                     if self.claimed.is_some() {
                         for (k, (&n, &was)) in now.iter().zip(self.pressed.iter()).enumerate() {
@@ -345,6 +651,13 @@ impl Worker {
                     }
                     self.pressed = now;
                     self.publish();
+                }
+                if self.claimed.is_none() && self.widget_mode {
+                    let had_error = self.error.is_some();
+                    self.widget_keys(before, mask_of(&now));
+                    if self.error.is_some() && !had_error {
+                        self.publish();
+                    }
                 }
             }
             (Err(e), _) | (_, Err(e)) => return self.on_device_error(&e),
@@ -389,28 +702,81 @@ impl Worker {
                 slot.layers[0] = action;
                 self.pad()?.write_key(&slot).map_err(err)?;
                 self.keys[key as usize] = slot;
+                // A pad action replaces any PC action on this key.
+                if self.prefs().pc_action(key as usize).is_some() {
+                    self.prefs_mut().set_pc_action(key as usize, None);
+                    self.save_config()?;
+                    self.sync_mode()?;
+                }
                 self.dirty = true;
                 Ok(Value::Null)
             }
             Cmd::SetLed { key, action } => {
                 self.not_while_claimed()?;
-                let mut slot = self.slot_led(key)?;
-                slot.layers[0] = action;
-                self.pad()?.write_led(&slot).map_err(err)?;
-                self.leds[key as usize] = slot;
+                let i = key as usize;
+                self.prefs_mut().set_base_color(i, action.color);
+                self.save_config()?;
+                let mut shown = action;
+                shown.color = action.color.scaled(self.prefs().brightness);
+                self.put_led(i, shown)?;
                 self.dirty = true;
                 Ok(Value::Null)
             }
+            Cmd::SetPcAction { key, action } => {
+                self.not_while_claimed()?;
+                if key as usize >= self.keys.len() {
+                    return Err(format!("no key {key}"));
+                }
+                self.prefs_mut().set_pc_action(key as usize, action);
+                self.save_config()?;
+                self.sync_mode()?;
+                Ok(Value::Null)
+            }
+            Cmd::SetCombo { keys, action } => {
+                self.not_while_claimed()?;
+                if keys.len() < 2 || keys.iter().any(|&k| k as usize >= self.keys.len().max(3)) {
+                    return Err("A combo needs two or three different keys.".into());
+                }
+                self.prefs_mut().set_combo(keys, action);
+                self.save_config()?;
+                self.sync_mode()?;
+                Ok(Value::Null)
+            }
+            Cmd::SetBrightness(pct) => {
+                self.not_while_claimed()?;
+                self.prefs_mut().brightness = pct.min(100);
+                self.save_config()?;
+                self.apply_brightness()?;
+                self.dirty = true;
+                Ok(Value::Null)
+            }
+            Cmd::TryAction(a) => {
+                self.perform(&a);
+                match self.error.take() {
+                    Some(e) => Err(e),
+                    None => Ok(Value::Null),
+                }
+            }
             Cmd::Save => {
                 self.not_while_claimed()?;
-                self.pad()?.save().map_err(err)?;
-                self.saved = Some((self.keys.clone(), self.leds.clone()));
+                // Save with layer 0 active, so the pad never wakes up silent elsewhere.
+                let back = self.base_layer();
+                let pad = self.pad()?;
+                if back != 0 {
+                    pad.set_layer(0).map_err(err)?;
+                }
+                let saved = pad.save().map_err(err);
+                if back != 0 {
+                    pad.set_layer(back).map_err(err)?;
+                }
+                saved?;
+                self.saved = Some((self.keys.clone(), self.leds.clone(), self.prefs()));
                 self.dirty = false;
                 Ok(json!("saved"))
             }
             Cmd::Revert => {
                 self.not_while_claimed()?;
-                let (keys, leds) = self.saved.clone().ok_or("nothing to revert to")?;
+                let (keys, leds, prefs) = self.saved.clone().ok_or("nothing to revert to")?;
                 let pad = self.pad()?;
                 for k in &keys {
                     pad.write_key(k).map_err(err)?;
@@ -420,6 +786,11 @@ impl Worker {
                 }
                 self.keys = keys;
                 self.leds = leds;
+                *self.prefs_mut() = prefs;
+                self.save_config()?;
+                self.widget_mode = false;
+                self.pad()?.set_layer(0).map_err(err)?;
+                self.sync_mode()?;
                 self.dirty = false;
                 Ok(Value::Null)
             }
@@ -444,7 +815,18 @@ impl Worker {
                     return Err("That backup is from a different pad.".into());
                 }
                 b.restore(pad).map_err(err)?;
+                pad.set_layer(0).map_err(err)?;
                 self.reload()?;
+                // The restored colours are the chosen colours, at full brightness.
+                let colors: Vec<Rgb> = self.leds.iter().map(|l| l.layers[0].color).collect();
+                let prefs = self.prefs_mut();
+                prefs.brightness = 100;
+                for (i, c) in colors.into_iter().enumerate() {
+                    prefs.set_base_color(i, c);
+                }
+                self.save_config()?;
+                self.widget_mode = false;
+                self.sync_mode()?;
                 self.dirty = true;
                 Ok(Value::Null)
             }
@@ -453,13 +835,23 @@ impl Worker {
                 if name.is_empty() {
                     return Err("Give the profile a name.".into());
                 }
+                let prefs = self.prefs();
                 let p = Profile {
                     name,
                     keys: self.keys.iter().map(|k| k.layers[0]).collect(),
-                    leds: self.leds.iter().map(|l| l.layers[0]).collect(),
+                    leds: (0..self.leds.len())
+                        .map(|i| {
+                            let mut a = self.leds[i].layers[0];
+                            a.color = self.base_color(i);
+                            a
+                        })
+                        .collect(),
+                    pc_actions: prefs.pc_actions.clone(),
+                    combos: prefs.combos.clone(),
+                    brightness: Some(prefs.brightness),
                 };
                 self.config.upsert_profile(p);
-                self.config.save().map_err(err)?;
+                self.save_config()?;
                 Ok(Value::Null)
             }
             Cmd::ApplyProfile { name } => {
@@ -477,25 +869,42 @@ impl Worker {
                     self.pad()?.write_key(&slot).map_err(err)?;
                     self.keys[i] = slot;
                 }
+                {
+                    let prefs = self.prefs_mut();
+                    prefs.pc_actions = p.pc_actions.clone();
+                    prefs.combos = p.combos.clone();
+                    if let Some(b) = p.brightness {
+                        prefs.brightness = b;
+                    }
+                    for (i, a) in p.leds.iter().enumerate() {
+                        prefs.set_base_color(i, a.color);
+                    }
+                }
+                self.save_config()?;
+                self.sync_mode()?;
+                let pct = self.prefs().brightness;
                 for (i, a) in p.leds.iter().enumerate().take(self.leds.len()) {
-                    let mut slot = self.leds[i].clone();
-                    slot.layers[0] = *a;
-                    self.pad()?.write_led(&slot).map_err(err)?;
-                    self.leds[i] = slot;
+                    let mut shown = *a;
+                    shown.color = a.color.scaled(pct);
+                    self.put_led(i, shown)?;
                 }
                 self.dirty = true;
                 Ok(Value::Null)
             }
             Cmd::DeleteProfile { name } => {
                 self.config.profiles.retain(|p| p.name != name);
-                self.config.save().map_err(err)?;
+                self.save_config()?;
                 Ok(Value::Null)
             }
             Cmd::UpdateSettings(s) => {
                 let mut s = s;
                 s.trading_brightness = s.trading_brightness.clamp(5, 100);
                 self.config.settings = s;
-                self.config.save().map_err(err)?;
+                self.save_config()?;
+                Ok(Value::Null)
+            }
+            Cmd::Shutdown => {
+                self.shutdown();
                 Ok(Value::Null)
             }
             Cmd::TradingConnected(on) => {
@@ -559,8 +968,10 @@ impl Worker {
             self.claimed = Some(labels);
             return Ok(());
         }
-        let layers = self.keys.first().map_or(0, |k| k.layers.len());
+        let layers = self.layer_count();
         let follow = self.config.settings.lights_follow_layer;
+        self.chord_start = None;
+        self.chord_done = false;
         let pad = self.pad.as_mut().ok_or("The pad is not connected.")?;
         if layers > TRADING_LAYER {
             // Make sure the trading layer types nothing, then switch to it.
@@ -596,8 +1007,9 @@ impl Worker {
         }
         self.frame = None;
         self.flash_until = None;
+        let back = self.base_layer();
         if let Some(pad) = self.pad.as_mut() {
-            let _ = pad.set_layer(0);
+            let _ = pad.set_layer(back);
             if let Some(keys) = self.key_snapshot.take() {
                 for k in &keys {
                     let _ = pad.write_key(k);
@@ -612,6 +1024,10 @@ impl Worker {
                 }
                 self.leds = leds;
             }
+        }
+        // Settings may have changed while trading had the keys.
+        if let Err(e) = self.sync_mode() {
+            self.error = Some(e);
         }
         let _ = self.to_trading.send(ToTrading::Released {
             reason: reason.into(),
@@ -708,6 +1124,7 @@ impl Worker {
     }
 
     fn publish(&self) {
+        let prefs = self.prefs();
         let state = WidgetState {
             connected: self.pad.is_some(),
             device: self.pad.as_ref().map(|p| DeviceView {
@@ -715,25 +1132,48 @@ impl Worker {
                 serial_tail: serial_id(&p.found.serial),
                 model_code: p.info.model_code,
                 firmware: p.info.firmware,
-                layers: self.keys.first().map_or(0, |k| k.layers.len()),
+                layers: self.layer_count(),
             }),
             keys: self
                 .keys
                 .iter()
-                .map(|k| KeyView {
-                    index: k.index,
-                    action: k.layers[0],
-                    describe: k.layers[0].describe(),
+                .enumerate()
+                .map(|(i, k)| {
+                    let pc = prefs.pc_action(i).cloned();
+                    KeyView {
+                        index: k.index,
+                        action: k.layers[0],
+                        describe: k.layers[0].describe(),
+                        pc_describe: pc.as_ref().map(hostactions::describe),
+                        pc_action: pc,
+                    }
                 })
                 .collect(),
             leds: self
                 .leds
                 .iter()
-                .map(|l| LedView {
-                    index: l.index,
-                    action: l.layers[0],
+                .enumerate()
+                .map(|(i, l)| {
+                    let mut chosen = l.layers[0];
+                    chosen.color = self.base_color(i);
+                    LedView {
+                        index: l.index,
+                        action: chosen,
+                        shown: l.layers[0].color,
+                    }
                 })
                 .collect(),
+            combos: prefs
+                .combos
+                .iter()
+                .map(|c| ComboView {
+                    keys: c.keys.clone(),
+                    describe: hostactions::describe(&c.action),
+                    action: c.action.clone(),
+                })
+                .collect(),
+            brightness: prefs.brightness,
+            widget_mode: self.widget_mode,
             dirty: self.dirty,
             trading_connected: self.trading_connected,
             claimed: self.claimed.clone(),
@@ -752,6 +1192,7 @@ impl Worker {
                 .collect(),
             backups: self.backups(),
             error: self.error.clone(),
+            plug_seq: self.plug_seq,
         };
         (self.emit)(&state);
     }
