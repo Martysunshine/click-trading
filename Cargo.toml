@@ -6,6 +6,7 @@ members = [
     "crates/journal",
     "tools/clicker-cli",
     "apps/widget/src-tauri",
+    "apps/trading/src-tauri",
 ]
 
 [workspace.package]

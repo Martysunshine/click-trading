@@ -1,0 +1,97 @@
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+.grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr) 360px;
+  gap: 0;
+}
+
+.center {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: 10px;
+  border-radius: var(--r-card);
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 0.5px var(--hairline);
+  overflow: hidden;
+}
+
+.center > :last-child {
+  height: 210px;
+  flex: none;
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 10px 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--warning-wash);
+  color: var(--warning-ink);
+  font-size: 12px;
+}
+
+.banner span {
+  flex: 1;
+  color: var(--ink-2);
+}
+
+.banner b {
+  color: var(--ink);
+}
+
+.bannerBad {
+  background: var(--loss-wash);
+  color: var(--loss);
+}
+
+.boot {
+  height: 100vh;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 16px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.bootLogo {
+  display: grid;
+  grid-template-columns: repeat(3, 18px);
+  gap: 6px;
+  padding: 10px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #2a2a2f, #0c0c0e);
+}
+
+.bootLogo i {
+  display: block;
+  height: 26px;
+  border-radius: 6px;
+  background: #34343a;
+  animation: boot 1.2s ease-in-out infinite;
+}
+
+.bootLogo i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.bootLogo i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes boot {
+  50% {
+    box-shadow: 0 3px 0 var(--accent), 0 3px 12px var(--accent);
+  }
+}

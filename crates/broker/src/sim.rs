@@ -122,10 +122,11 @@ impl State {
                 .find(|(s, _, _)| *s == symbol)
                 .map(|(_, _, p)| *p)
                 .unwrap_or_else(|| 10.0 + (hash(symbol) % 49_000) as f64 / 100.0);
+            // Volatility per 400 ms tick: about 0.07 % a minute for stocks, twice that for crypto.
             let (spread_bps, vol) = if class == AssetClass::Crypto {
-                (2.0, 0.0009)
+                (2.0, 0.00012)
             } else {
-                (1.5, 0.0005)
+                (1.5, 0.00006)
             };
             self.books.insert(
                 symbol.to_string(),
@@ -660,7 +661,7 @@ impl Broker for Simulator {
             let now = s.now.timestamp();
             let step = tf.seconds();
             let mut px = s.book(symbol).mid;
-            let vol = s.book(symbol).vol * (step as f64 / TICK.as_secs_f64()).sqrt() * 0.5;
+            let vol = s.book(symbol).vol * (step as f64 / TICK.as_secs_f64()).sqrt();
             let mut bars = Vec::with_capacity(limit);
             let mut t = now - now % step;
             // Walk backwards from the live price so history meets the present.
