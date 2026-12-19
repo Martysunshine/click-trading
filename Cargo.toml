@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/clicker",
     "tools/clicker-cli",
+    "apps/widget/src-tauri",
 ]
 
 [workspace.package]

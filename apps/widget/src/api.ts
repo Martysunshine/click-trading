@@ -1,0 +1,171 @@
+/** Typed bridge to the widget's Rust side. Shapes mirror apps/widget/src-tauri/src/worker.rs. */
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+
+export interface Rgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
+export interface KeyAction {
+  mode: number;
+  reserved: [number, number, number];
+  val: [number, number, number, number];
+}
+
+export interface LedAction {
+  mode: number;
+  event: number;
+  on_time: number;
+  off_time: number;
+  color: Rgb;
+  color_table: number;
+}
+
+export type LightPattern = 'solid' | 'pulse' | 'flash' | 'blink' | 'off';
+
+export interface LightFrame {
+  colors: [Rgb, Rgb, Rgb];
+  pattern: LightPattern;
+}
+
+export interface Settings {
+  lights_follow_layer: boolean;
+  trading_brightness: number;
+  theme: string;
+}
+
+export interface WidgetState {
+  connected: boolean;
+  device: { name: string; serial_tail: string; model_code: number; firmware: number; layers: number } | null;
+  keys: { index: number; action: KeyAction; describe: string }[];
+  leds: { index: number; action: LedAction }[];
+  dirty: boolean;
+  trading_connected: boolean;
+  claimed: [string, string, string] | null;
+  trading_lights: LightFrame | null;
+  pressed: [boolean, boolean, boolean];
+  settings: Settings;
+  profiles: string[];
+  backups: { file: string; path: string; modified: string }[];
+  error: string | null;
+}
+
+export const api = {
+  getState: () => invoke<WidgetState | null>('get_state'),
+  setKey: (key: number, action: KeyAction) => invoke('set_key', { key, action }),
+  setLed: (key: number, action: LedAction) => invoke('set_led', { key, action }),
+  save: () => invoke('save_device'),
+  revert: () => invoke('revert_device'),
+  backupNow: () => invoke<string>('backup_now'),
+  restoreBackup: (path: string) => invoke('restore_backup', { path }),
+  saveProfile: (name: string) => invoke('save_profile', { name }),
+  applyProfile: (name: string) => invoke('apply_profile', { name }),
+  deleteProfile: (name: string) => invoke('delete_profile', { name }),
+  updateSettings: (settings: Settings) => invoke('update_settings', { settings }),
+  refresh: () => invoke('refresh'),
+  parseShortcut: (text: string) => invoke<KeyAction>('parse_shortcut', { text }),
+  mediaCatalog: () => invoke<{ code: number; name: string }[]>('media_catalog'),
+  getAutostart: () => invoke<boolean>('get_autostart'),
+  setAutostart: (on: boolean) => invoke<boolean>('set_autostart', { on }),
+  hide: () => invoke('hide_panel'),
+  quit: () => invoke('quit'),
+  onState: (f: (s: WidgetState) => void): Promise<UnlistenFn> => listen<WidgetState>('widget-state', (e) => f(e.payload)),
+};
+
+// -- key and light helpers (mirror crates/clicker/src/model.rs) ----------------------------
+
+export const MODE_DEFAULT = 0x00;
+export const MODE_KEYBOARD = 0x01;
+export const MODE_MEDIA = 0x03;
+
+export const isNothing = (a: KeyAction) => a.mode === MODE_DEFAULT && a.val.every((v) => v === 0);
+export const nothing = (): KeyAction => ({ mode: MODE_DEFAULT, reserved: [0, 0, 0], val: [0, 0, 0, 0] });
+export const media = (code: number): KeyAction => ({ mode: MODE_MEDIA, reserved: [0, 0, 0], val: [code, 0, 0, 0] });
+
+export type Effect = 'static' | 'indicator' | 'breathing' | 'blink';
+const EFFECT_BITS: Record<Effect, number> = { static: 0x0, indicator: 0x1, breathing: 0x2, blink: 0x8 };
+
+export function effectOf(a: LedAction): Effect | 'other' {
+  const bits = a.mode & 0x0f;
+  const hit = (Object.keys(EFFECT_BITS) as Effect[]).find((k) => EFFECT_BITS[k] === bits);
+  return hit ?? 'other';
+}
+
+/** 0 = fastest .. 3 = slowest, as the firmware stores it. */
+export const speedOf = (a: LedAction) => a.mode >> 6;
+
+export function withEffect(a: LedAction, effect: Effect, speed = speedOf(a)): LedAction {
+  const timing = effect === 'blink' ? { on_time: 15, off_time: 15 } : effect === 'breathing' ? { on_time: 60, off_time: 60 } : {};
+  return { ...a, ...timing, mode: EFFECT_BITS[effect] | ((speed & 3) << 6), color_table: 0 };
+}
+
+export const hex = (c: Rgb) => `#${[c.r, c.g, c.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+export function rgb(h: string): Rgb {
+  const n = parseInt(h.replace('#', ''), 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
+/** What the pad's LED looks like for a layer-0 light (used to draw the keycap). */
+export function ledLook(a: LedAction, pressed: boolean): { color: string; pattern: LightPattern } {
+  const color = hex(a.color);
+  const e = effectOf(a);
+  // "Light while held" / indicator: dark until pressed.
+  if (a.event === 1 || e === 'indicator') return { color, pattern: pressed ? 'solid' : 'off' };
+  if (a.event === 2) return { color, pattern: pressed ? 'off' : 'solid' };
+  if (e === 'breathing') return { color, pattern: 'pulse' };
+  if (e === 'blink') return { color, pattern: 'blink' };
+  return { color, pattern: 'solid' };
+}
+
+/** Browser KeyboardEvent -> the chord syntax the Rust side parses ("Ctrl+Shift+C"). */
+export function chordFromEvent(e: KeyboardEvent): string | null {
+  const code = e.code;
+  let key: string | null = null;
+  if (/^Key[A-Z]$/.test(code)) key = code.slice(3);
+  else if (/^Digit[0-9]$/.test(code)) key = code.slice(5);
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) key = code;
+  else {
+    const named: Record<string, string> = {
+      Enter: 'Enter',
+      Escape: 'Esc',
+      Backspace: 'Backspace',
+      Tab: 'Tab',
+      Space: 'Space',
+      Minus: '-',
+      Equal: '=',
+      BracketLeft: '[',
+      BracketRight: ']',
+      Backslash: '\\',
+      Semicolon: ';',
+      Quote: "'",
+      Backquote: '`',
+      Comma: ',',
+      Period: '.',
+      Slash: '/',
+      Insert: 'Insert',
+      Delete: 'Delete',
+      Home: 'Home',
+      End: 'End',
+      PageUp: 'PageUp',
+      PageDown: 'PageDown',
+      ArrowUp: 'Up',
+      ArrowDown: 'Down',
+      ArrowLeft: 'Left',
+      ArrowRight: 'Right',
+      PrintScreen: 'PrintScreen',
+      Pause: 'Pause',
+      ContextMenu: 'Menu',
+    };
+    key = named[code] ?? null;
+  }
+  if (!key) return null;
+  const parts: string[] = [];
+  if (e.ctrlKey) parts.push('Ctrl');
+  if (e.shiftKey) parts.push('Shift');
+  if (e.altKey) parts.push('Alt');
+  if (e.metaKey) parts.push('Win');
+  parts.push(key);
+  return parts.join('+');
+}
