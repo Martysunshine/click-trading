@@ -1,0 +1,18 @@
+{
+  "name": "click-trading",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fast manual trading on a 3-key macro pad, plus a widget for the pad's keys and lights",
+  "scripts": {
+    "dev:trading": "pnpm --filter @click/trading tauri dev",
+    "dev:widget": "pnpm --filter @click/widget tauri dev",
+    "build:trading": "pnpm --filter @click/trading tauri build",
+    "build:widget": "pnpm --filter @click/widget tauri build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test && cargo test --workspace"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "packageManager": "pnpm@11.1.0"
+}

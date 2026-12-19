@@ -1,0 +1,24 @@
+[package]
+name = "clicker"
+description = "Driver for SayoDevice macro pads (API v2 vendor protocol), plus the local protocol between Click Widget and Click Trading"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["hid"]
+# Talking to real hardware. Without it the crate is a pure codec (used by tests and the trading app).
+hid = ["dep:hidapi"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+hex = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"], optional = true }
+
+[target.'cfg(not(windows))'.dependencies]
+hidapi = { version = "2.6", optional = true }

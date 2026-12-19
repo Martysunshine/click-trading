@@ -1,0 +1,33 @@
+# Rust
+/target/
+**/target/
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Tauri generated
+apps/*/src-tauri/gen/schemas/
+
+# Local data, never committed
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.log
+.env
+.env.*
+backups/
+exports/
+
+# Device backups contain the pad's serial number
+*.clicker-backup.json
+
+# Editors / OS
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.claude/settings.local.json
