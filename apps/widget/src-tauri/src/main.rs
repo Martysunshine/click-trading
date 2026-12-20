@@ -20,7 +20,8 @@ use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Rect, WebviewWindow, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, Rect, WebviewWindow,
+    WindowEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
@@ -277,16 +278,35 @@ fn shutdown(app: &AppHandle) {
     }
 }
 
-/// Size the panel to what the user last chose (or the default), shrunk to fit the screen it
-/// is on. Runs before every show, so moving to a smaller display never leaves it cut off.
-fn fit_to_screen(w: &WebviewWindow, prefs: &PanelPrefs) {
-    let monitor = w
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| w.primary_monitor().ok().flatten());
-    let Some(m) = monitor else { return };
-    let screen = m.size().to_logical::<f64>(m.scale_factor());
+/// A monitor's usable area (taskbar excluded), physical pixels.
+fn work_area(m: &Monitor) -> panel::Area {
+    let a = m.work_area();
+    (
+        a.position.x,
+        a.position.y,
+        a.size.width as i32,
+        a.size.height as i32,
+    )
+}
+
+/// The monitor showing a point, else the panel's current monitor, else the primary one.
+fn monitor_at(w: &WebviewWindow, x: i32, y: i32) -> Option<Monitor> {
+    w.available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|m| {
+            let (mx, my) = (m.position().x, m.position().y);
+            let (mw, mh) = (m.size().width as i32, m.size().height as i32);
+            x >= mx && y >= my && x < mx + mw && y < my + mh
+        })
+        .or_else(|| w.current_monitor().ok().flatten())
+        .or_else(|| w.primary_monitor().ok().flatten())
+}
+
+/// Size the panel to what the user last chose (or the default), shrunk to fit the usable area
+/// of the screen it opens on. Runs before every show, so a smaller display never cuts it off.
+fn fit_to_screen(w: &WebviewWindow, prefs: &PanelPrefs, m: &Monitor) {
+    let screen = m.work_area().size.to_logical::<f64>(m.scale_factor());
     let wanted = (
         prefs.width.unwrap_or(panel::DEFAULT_SIZE.0),
         prefs.height.unwrap_or(panel::DEFAULT_SIZE.1),
@@ -304,32 +324,38 @@ fn fit_to_screen(w: &WebviewWindow, prefs: &PanelPrefs) {
     }
 }
 
-fn place_near_tray(w: &WebviewWindow, rect: Option<Rect>) {
-    let Ok(size) = w.outer_size() else { return };
-    let monitor = w
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| w.primary_monitor().ok().flatten());
-    let Some(m) = monitor else { return };
-    let (mx, my) = (m.position().x, m.position().y);
-    let (mw, mh) = (m.size().width as i32, m.size().height as i32);
-    let (ww, wh) = (size.width as i32, size.height as i32);
+/// Next to the tray icon (above it for a bottom taskbar), or the screen's bottom-right corner
+/// when opened another way. The caller keeps the result on screen.
+fn near_tray(w: &WebviewWindow, rect: Option<Rect>, m: &Monitor) -> (i32, i32) {
+    let (ww, wh) = w
+        .outer_size()
+        .map(|s| (s.width as i32, s.height as i32))
+        .unwrap_or((0, 0));
+    let (ax, ay, aw, ah) = work_area(m);
     let scale = m.scale_factor();
-    let (x, y) = match rect {
+    match rect {
         Some(r) => {
             let p: PhysicalPosition<i32> = r.position.to_physical(scale);
             let s: tauri::PhysicalSize<i32> = r.size.to_physical(scale);
-            let x = (p.x + s.width / 2 - ww / 2).clamp(mx + 8, mx + mw - ww - 8);
-            let y = if p.y > my + mh / 2 {
+            let x = p.x + s.width / 2 - ww / 2;
+            let y = if p.y > ay + ah / 2 {
                 p.y - wh - 12
             } else {
                 p.y + s.height + 12
             };
             (x, y)
         }
-        None => (mx + mw - ww - 16, my + mh - wh - 64),
-    };
+        None => (ax + aw - ww - 12, ay + ah - wh - 12),
+    }
+}
+
+/// Put the panel at `pos`, moved just enough that all of it is on the screen's usable area.
+fn place_inside(w: &WebviewWindow, pos: (i32, i32), m: &Monitor) {
+    let size = w
+        .outer_size()
+        .map(|s| (s.width as i32, s.height as i32))
+        .unwrap_or((0, 0));
+    let (x, y) = panel::keep_inside(pos, size, work_area(m));
     let _ = w.set_position(PhysicalPosition::new(x, y));
 }
 
@@ -350,12 +376,30 @@ fn show_panel(app: &AppHandle, rect: Option<Rect>) {
         return;
     };
     if let Ok(mut p) = state.panel.lock() {
-        fit_to_screen(&w, &p.prefs);
-        match (p.prefs.pinned, p.prefs.x, p.prefs.y) {
-            (true, Some(x), Some(y)) if on_screen(&w, x, y) => {
-                let _ = w.set_position(PhysicalPosition::new(x, y));
-            }
-            _ => place_near_tray(&w, rect),
+        // The pinned spot if its screen is still there, else by the tray.
+        let pinned_at = match (p.prefs.pinned, p.prefs.x, p.prefs.y) {
+            (true, Some(x), Some(y)) if on_screen(&w, x, y) => Some((x, y)),
+            _ => None,
+        };
+        let anchor = pinned_at.or_else(|| {
+            rect.map(|r| {
+                let p: PhysicalPosition<i32> =
+                    r.position.to_physical(w.scale_factor().unwrap_or(1.0));
+                (p.x, p.y)
+            })
+        });
+        let monitor = match anchor {
+            Some((x, y)) => monitor_at(&w, x, y),
+            None => w
+                .current_monitor()
+                .ok()
+                .flatten()
+                .or_else(|| w.primary_monitor().ok().flatten()),
+        };
+        if let Some(m) = monitor {
+            fit_to_screen(&w, &p.prefs, &m);
+            let pos = pinned_at.unwrap_or_else(|| near_tray(&w, rect, &m));
+            place_inside(&w, pos, &m);
         }
         p.shown_at = Instant::now();
     }
