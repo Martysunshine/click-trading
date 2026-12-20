@@ -24,8 +24,28 @@ Click Widget lives in the system tray (the three-key icon). Click the icon to op
 - **Profiles** keep named sets on this PC (keys, lights, brightness, PC actions, combos);
   **Backups** snapshot the whole pad. The first time the widget sees a pad it backs it up
   automatically (`%APPDATA%\click-trading\backups\first-seen-*.clicker-backup.json`).
-- **Settings:** quick lock, start with Windows, pop up when the pad is plugged in, light/dark
-  theme, trading-light brightness.
+- **Settings:** open when the clicker is plugged in, start when you sign in, quick lock, pop up
+  when the clicker is plugged in, light/dark theme, trading-light brightness.
+
+### When you plug the clicker in
+
+With **Open when the clicker is plugged in** on (the default), Click Widget comes up whenever you
+connect the clicker, even after you quit it.
+
+- Plugging the clicker in opens the panel, or only the tray icon if **Pop up when the clicker is
+  plugged in** is off.
+- At sign-in, if the clicker is already connected, Click Widget starts in the tray.
+- A small helper does this: the same program started with `--watch`, with no window. It starts
+  when you sign in, uses a few megabytes and no CPU while it waits, and Task Manager lists it
+  under Startup apps as **Click Widget helper**. Its log is `%APPDATA%\click-trading\helper.log`.
+- Turning the setting off stops the helper and removes it from startup; uninstalling removes it
+  too.
+- **Start when you sign in** is separate: it starts Click Widget at sign-in even when the clicker
+  is not connected.
+- On a computer without Click Widget nothing opens: computers do not start programs when a USB
+  device is plugged in, and the pad stores keys and lights, not software. The keys and lights saved
+  to the pad still work there. Install Click Widget once on each computer where you want its
+  extras; from then on it opens whenever the clicker is plugged in.
 
 ### Quick lock
 

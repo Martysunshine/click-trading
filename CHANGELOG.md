@@ -69,8 +69,12 @@ The first release: a paper-trading desk and a tray widget for the SayoDevice 1x3
   them.
 - Profiles for named setups, full-pad backups, and an automatic backup the first time the widget
   sees a pad.
+- Opens when the clicker is plugged in, even after Quit, and at sign-in when the clicker is already
+  connected. A small helper (`click-widget.exe --watch`, no window) starts at sign-in and waits for
+  the pad; it can be turned off in Settings, and the uninstaller removes it.
 - A panel that can be moved, pinned and resized and always fits on screen, plus options to start
-  with Windows, pop up when the pad is plugged in, and use a light or dark theme.
+  when you sign in, pop up or stay in the tray when the clicker is plugged in, and use a light or
+  dark theme.
 
 #### Device and protocol
 

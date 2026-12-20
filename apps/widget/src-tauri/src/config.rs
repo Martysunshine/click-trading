@@ -32,8 +32,11 @@ pub struct Settings {
     /// Brightness applied to trading lights, 5-100 %.
     pub trading_brightness: u8,
     pub theme: String,
-    /// Open the panel when a pad is plugged in while Click Widget runs.
+    /// Show the panel when a pad is plugged in (off: Click Widget only appears in the tray).
     pub show_on_plug: bool,
+    /// Open Click Widget whenever the clicker is plugged in, even after Quit, and at sign-in when
+    /// it is already connected: a small helper waits for the pad (see `watch.rs`).
+    pub open_on_plug: bool,
     /// Press all three keys together twice to lock the pad (keys and lights off) or unlock it.
     /// Click Widget then reads every press itself, so the gesture never types anything.
     pub quick_lock: bool,
@@ -46,6 +49,7 @@ impl Default for Settings {
             trading_brightness: 100,
             theme: "dark".into(),
             show_on_plug: true,
+            open_on_plug: true,
             quick_lock: true,
         }
     }
@@ -224,6 +228,7 @@ mod tests {
         let old = r#"{"settings":{"lights_follow_layer":true,"trading_brightness":80,"theme":"dark"},"profiles":[{"name":"a","keys":[],"leds":[]}]}"#;
         let c: Config = serde_json::from_str(old).unwrap();
         assert!(c.settings.show_on_plug);
+        assert!(c.settings.open_on_plug);
         assert!(c.settings.quick_lock);
         assert_eq!(c.profiles[0].brightness, None);
         assert!(c.pads.is_empty());

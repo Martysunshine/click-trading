@@ -571,8 +571,14 @@ function SettingsTab({ st, run }: { st: WidgetState; run: Run }) {
     <>
       <section className={s.section}>
         <Toggle
-          label="Start with Windows"
-          hint="Keeps your key mapping, PC actions and the trading hand-off available after a restart."
+          label="Open when the clicker is plugged in"
+          hint="Brings Click Widget back whenever you connect the clicker, even after you quit it, and at sign-in if the clicker is already connected. A small helper with no window starts when you sign in and waits for the clicker."
+          on={st.settings.open_on_plug}
+          onChange={(on) => void set({ open_on_plug: on })}
+        />
+        <Toggle
+          label="Start when you sign in"
+          hint="Starts Click Widget at sign-in even without the clicker, so your key mapping, PC actions and the trading hand-off are ready."
           on={!!autostart}
           onChange={(on) => void run(async () => setAutostart(await api.setAutostart(on)))}
         />
@@ -583,8 +589,8 @@ function SettingsTab({ st, run }: { st: WidgetState; run: Run }) {
           onChange={(on) => void set({ quick_lock: on })}
         />
         <Toggle
-          label="Pop up when the pad is plugged in"
-          hint="Opens this panel whenever you connect the clicker while Click Widget is running."
+          label="Pop up when the clicker is plugged in"
+          hint="Shows this panel when the clicker connects. Off: Click Widget only appears in the tray."
           on={st.settings.show_on_plug}
           onChange={(on) => void set({ show_on_plug: on })}
         />
@@ -638,6 +644,11 @@ function SettingsTab({ st, run }: { st: WidgetState; run: Run }) {
       <Button variant="danger" onClick={() => void api.quit()}>
         <Power size={14} /> Quit Click Widget
       </Button>
+      {st.settings.open_on_plug && (
+        <p className={s.muted} style={{ textAlign: 'center' }}>
+          Reconnecting the clicker brings Click Widget back.
+        </p>
+      )}
       <p className={s.muted} style={{ textAlign: 'center' }}>
         <Gear size={11} /> Settings live in %APPDATA%\click-trading
       </p>

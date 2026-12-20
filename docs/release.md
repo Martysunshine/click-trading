@@ -37,7 +37,11 @@ Run on a Windows user profile that has never had the apps:
 - [ ] Click another window: the desk turns safe and the pad goes amber.
 - [ ] Settings → Broker with paper keys: PAPER · ALPACA badge, live data during US hours.
 - [ ] Export: CSV and JSONL open; `read_csv_auto` reads the CSV.
-- [ ] Uninstall both: `%APPDATA%\click-trading` stays (user data) unless removed by hand.
+- [ ] Task Manager → Startup apps lists **Click Widget helper**. Quit Click Widget, unplug and
+      replug the pad: the panel pops up within a few seconds.
+- [ ] Sign out and back in with the pad connected: Click Widget is in the tray.
+- [ ] Uninstall both: **Click Widget helper** is gone from Startup apps; `%APPDATA%\click-trading`
+      stays (user data) unless removed by hand.
 
 ## Not included (decisions for the owner)
 

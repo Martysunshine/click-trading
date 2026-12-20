@@ -34,7 +34,10 @@ export interface Settings {
   lights_follow_layer: boolean;
   trading_brightness: number;
   theme: string;
+  /** Show the panel when the clicker is plugged in (off: tray icon only). */
   show_on_plug: boolean;
+  /** Open Click Widget whenever the clicker is plugged in, even after Quit (plug-in helper). */
+  open_on_plug: boolean;
   /** Press all three keys together twice to lock or unlock the pad. */
   quick_lock: boolean;
 }

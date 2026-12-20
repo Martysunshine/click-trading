@@ -9,8 +9,10 @@ mod hostactions;
 mod lockgesture;
 mod panel;
 mod pipe;
+mod watch;
 mod worker;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -464,15 +466,26 @@ fn tray_tooltip(s: &WidgetState) -> String {
 }
 
 fn main() {
-    let minimized = std::env::args().any(|a| a == "--minimized");
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == watch::WATCH_ARG) {
+        watch::run_helper();
+        return;
+    }
+    let launch = watch::Launch::from_args(&args);
+    // Lets the plug-in helper see we are up, before anything slow happens.
+    watch::mark_widget_running();
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_panel(app, None)
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // Opened again by hand: show the panel. Started at sign-in, by Click Trading or by
+            // the plug-in helper while already running: this copy handles the pad itself.
+            if watch::Launch::from_args(&args) == watch::Launch::Manual {
+                show_panel(app, None)
+            }
         }))
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
-            Some(vec!["--minimized"]),
+            Some(vec![watch::MINIMIZED_ARG]),
         ))
         .setup(move |app| {
             let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
@@ -485,10 +498,27 @@ fn main() {
                 unsaved: false,
             }));
 
+            // Keep the plug-in helper in step with its setting: now, and whenever it changes.
+            let startup = config::Config::load().settings;
+            let (helper_tx, helper_rx) = mpsc::channel::<bool>();
+            std::thread::Builder::new()
+                .name("plug-in-helper".into())
+                .spawn(move || {
+                    for on in helper_rx {
+                        watch::apply(on);
+                    }
+                })?;
+            let _ = helper_tx.send(startup.open_on_plug);
+            let helper_on = AtomicBool::new(startup.open_on_plug);
+
             let handle = app.handle().clone();
             let last_for_emit = last.clone();
             let last_plug = Arc::new(Mutex::new(0u64));
             let emit = Box::new(move |s: &WidgetState| {
+                let want = s.settings.open_on_plug;
+                if helper_on.swap(want, Ordering::Relaxed) != want {
+                    let _ = helper_tx.send(want);
+                }
                 if let Ok(mut l) = last_for_emit.lock() {
                     *l = Some(s.clone());
                 }
@@ -625,7 +655,13 @@ fn main() {
                     _ => {}
                 });
                 let pinned = panel.lock().map(|p| p.prefs.pinned).unwrap_or(false);
-                if !minimized || pinned {
+                let show = match launch {
+                    watch::Launch::Manual => true,
+                    watch::Launch::Minimized => false,
+                    // Opened by the plug-in helper: pop up if wanted, else just the tray icon.
+                    watch::Launch::Plugged => startup.show_on_plug,
+                };
+                if show || pinned {
                     show_panel(app.handle(), None);
                 }
             }

@@ -104,7 +104,8 @@ Each key gets its own action, and the four combinations (K1+K2, K2+K3, K1+K3 and
 - **Profiles and backups.** Profiles store named setups on this PC (keys, lights, brightness, PC actions, combos). Backups snapshot the whole pad, and the first time Click Widget sees a pad it backs it up automatically.
 - **Try before you assign.** Every Developer and Run action has a **Try** button.
 - **A panel that fits your desk.** Open it from the tray, pin it, drag it anywhere and resize it from any edge. Position and size are remembered.
-- **Settings.** Start with Windows, open when the pad is plugged in, light or dark theme, trading-light brightness and quick lock.
+- **Opens when you plug the clicker in.** Even after you quit it: a small helper with no window starts at sign-in and brings Click Widget up as soon as the clicker connects.
+- **Settings.** Open when the clicker is plugged in, pop up or stay in the tray, start when you sign in, light or dark theme, trading-light brightness and quick lock.
 
 #### Quick lock
 
@@ -368,6 +369,7 @@ tools/clicker-cli/   The clicker command-line tool
 - [ ] Execution analytics from the journal: slippage against the market at the moment of the press, and per-session reports
 - [ ] Support for more macro pads. Each pad needs its own driver in `crates/clicker`; the SayoDevice 1x3P is supported today.
 - [ ] More venues behind the `Broker` trait
+- [ ] macOS and Linux builds that start at sign-in and open when the clicker is plugged in, with the operating system waiting for the pad (launchd on macOS, udev on Linux)
 
 **The initiative**
 
@@ -375,7 +377,7 @@ tools/clicker-cli/   The clicker command-line tool
 - [ ] One journal format for automated and manual trades, ready for research in DuckDB
 - [ ] Shared instruments, watchlists and risk limits across both systems
 
-Paper trading stays the scope: there is no live-trading path in this codebase. macOS and Linux are not planned yet.
+Paper trading stays the scope: there is no live-trading path in this codebase.
 
 ## FAQ
 
@@ -411,7 +413,16 @@ Every press (including refused ones), order, broker update and fill is journaled
 
 <br>
 
-No. Both apps are Windows 10 and 11 only. Whatever you save to the pad itself works on any computer.
+Not yet. Both apps are Windows 10 and 11 programs today, and macOS and Linux builds are on the [roadmap](#roadmap). Whatever you save to the pad itself works on any computer.
+
+</details>
+
+<details>
+<summary><b>Does Click Widget open by itself on another computer?</b></summary>
+
+<br>
+
+Only where it is installed. Computers do not start programs when a USB device is plugged in, and the pad's memory holds its keys and lights, not software. Install Click Widget once on each computer where you want its extras; from then on it opens whenever the clicker is plugged in. The keys and lights saved to the pad work everywhere without it.
 
 </details>
 
