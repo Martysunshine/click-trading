@@ -1,7 +1,7 @@
 /*
  * Design tokens for Click Trading and Click Widget.
- * Ported from the trading-stockbot console (ui/src/design/tokens.css at 3a421b3) and taken a step
- * further for a fast trading desk: dark is the default register (true black, raised grey cards),
+ * Adapted from the trading-stockbot console's design system and taken a step further for a fast
+ * trading desk: dark is the default register (true black, raised grey cards),
  * light is a full alternative. Money direction always pairs colour with a sign and an arrow.
  */
 @import '@fontsource-variable/inter/index.css';

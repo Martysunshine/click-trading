@@ -4,11 +4,13 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { Ban, ChevronRight, Keyboard, Lightbulb, Music2, Play, Shield, SquareTerminal, TriangleAlert, Zap } from 'lucide-react';
-import { Button, Chip, cx } from '@click/ui';
+import { Button, Chip, cx, displayChord, os, osWords, type Os } from '@click/ui';
 import {
   MODE_DEFAULT,
   MODE_KEYBOARD,
+  MODIFIER_KEYS,
   PAD_CONTROLS,
+  SUPER_KEYS,
   api,
   chordFromEvent,
   control,
@@ -19,6 +21,7 @@ import {
   type KeyAction,
   type PcAction,
 } from './api';
+import { SHORTCUT_PRESETS, displayDescribe } from './shortcuts';
 import s from './App.module.css';
 
 type Run = (f: () => Promise<unknown>, ok?: string) => Promise<void>;
@@ -33,24 +36,12 @@ const KINDS: { kind: Kind; label: string; icon: typeof Keyboard; pc?: boolean; k
   { kind: 'nothing', label: 'Nothing', icon: Ban },
 ];
 
-export const SHORTCUT_PRESETS: [string, string][] = [
-  ['Copy', 'Ctrl+C'],
-  ['Paste', 'Ctrl+V'],
-  ['Cut', 'Ctrl+X'],
-  ['Undo', 'Ctrl+Z'],
-  ['Redo', 'Ctrl+Y'],
-  ['Task Manager', 'Ctrl+Shift+Esc'],
-  ['Lock PC', 'Win+L'],
-  ['Snip', 'Win+Shift+S'],
-  ['Clipboard', 'Win+V'],
-  ['Desktop', 'Win+D'],
-  ['Explorer', 'Win+E'],
-  ['Run box', 'Win+R'],
-  ['Emoji', 'Win+.'],
-  ['F13', 'F13'],
-  ['F14', 'F14'],
-  ['F15', 'F15'],
-];
+/** Placeholder of the "Open" field: an app, a folder and a link, written the OS's way. */
+const OPEN_EXAMPLE: Record<Os, string> = {
+  windows: 'C:\\Tools\\app.exe   or   C:\\Projects   or   https://…',
+  macos: '/Applications/Notes.app   or   ~/Projects   or   https://…',
+  linux: '/usr/bin/gimp   or   ~/Projects   or   https://…',
+};
 
 export function kindOf(pad: KeyAction | null, pc: PcAction | null): Kind {
   if (pc) {
@@ -134,7 +125,7 @@ export function ActionPicker(props: {
 
       {mode === 'key' && pc && (
         <p className={s.pcNote}>
-          <i className={s.pcDot} /> Click Widget does this on this PC. Elsewhere this key does: <b>{props.elsewhere ?? 'nothing'}</b>
+          <i className={s.pcDot} /> Click Widget does this on this PC. Elsewhere this key does: <b>{displayDescribe(props.elsewhere ?? 'nothing')}</b>
         </p>
       )}
     </div>
@@ -146,32 +137,45 @@ function ShortcutEditor(props: Parameters<typeof ActionPicker>[0]) {
   const [recording, setRecording] = useState(false);
   // Only show the current action here when it really is a shortcut (not a tool or a command).
   const isShortcut = pc ? pc.kind === 'keys' : mode === 'key' && !!pad && !isNothing(pad) && (pad.mode === MODE_KEYBOARD || pad.mode === MODE_DEFAULT);
+  // Canonical, like the presets it is compared with; displayChord() only for what is shown.
   const current = isShortcut ? props.describe : '';
   const apply = (text: string) =>
     run(async () => {
       const a = await api.parseShortcut(text);
       return mode === 'key' ? props.onPad(a) : props.onPc(keysOf(a));
-    }, `Set to ${text}`);
+    }, `Set to ${displayChord(text)}`);
 
   useEffect(() => {
     if (!recording) return;
+    // Followed by hand for Linux, where WebKitGTK leaves the Super key out of metaKey.
+    let superDown = false;
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
-      const chord = chordFromEvent(e);
+      if (MODIFIER_KEYS.includes(e.key)) {
+        if (SUPER_KEYS.includes(e.key)) superDown = true;
+        return;
+      }
+      const chord = chordFromEvent(e, superDown);
       setRecording(false);
       if (chord) void apply(chord);
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (SUPER_KEYS.includes(e.key)) superDown = false;
+    };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recording]);
 
   return (
     <>
       <button className={cx(s.record, recording && s.recording)} disabled={locked} onClick={() => setRecording((r) => !r)}>
-        {recording ? 'Press the shortcut…' : current || 'Click, then press a shortcut'}
+        {recording ? 'Press the shortcut…' : displayChord(current) || 'Click, then press a shortcut'}
       </button>
       <div className={s.chips}>
         {SHORTCUT_PRESETS.map(([name, chord]) => (
@@ -282,7 +286,7 @@ function RunEditor({ pc, locked, run, onPc }: { pc: PcAction | null; locked: boo
           <input className={cx('input', s.mono)} placeholder="e.g. git status   or   npm run dev" value={command} onChange={(e) => setCommand(e.target.value)} spellCheck={false} />
           <label className={s.check}>
             <input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} />
-            Run as administrator (Windows asks first)
+            {`Run as administrator (${osWords.adminPrompt})`}
           </label>
           <label className={s.check}>
             <input type="checkbox" checked={keepOpen} onChange={(e) => setKeepOpen(e.target.checked)} />
@@ -292,7 +296,7 @@ function RunEditor({ pc, locked, run, onPc }: { pc: PcAction | null; locked: boo
       ) : (
         <input
           className={cx('input', s.mono)}
-          placeholder="C:\Tools\app.exe   or   C:\Projects   or   https://…"
+          placeholder={OPEN_EXAMPLE[os]}
           value={target}
           onChange={(e) => setTarget(e.target.value)}
           spellCheck={false}

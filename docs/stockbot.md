@@ -1,37 +1,38 @@
-# Relationship with trading-stockbot
+# Click Trading and trading-stockbot
 
-Click Trading is a separate product. It only **reads** from the stockbot; it never writes to it,
-never uses its keys, and never trades its account.
+Click Trading is the hands-on half of a trading initiative led by Red Orca. The other half,
+**trading-stockbot**, is an automated, research-driven paper-trading system written in Python. It
+is private for now and will join the initiative alongside Click Trading over time.
 
-## Why separate
+The two are separate products that share some foundations. This page lists what they share and
+what they deliberately keep apart.
 
-- The stockbot treats any order it did not place as a reconciliation failure and pauses itself
-  (its ADR-0032). Manual trading on the same Alpaca paper account would stop the bot.
-- The stockbot's console is read-only by a tested contract (its `docs/observability.md` and
-  `ui/tests/server.test.ts`); adding an order ticket there would need a new owner ADR.
-- The stockbot is long-only (`configs/policy/base.yaml`); click trading needs shorts.
-- The laptop copy of the stockbot is a frozen backup since its ADR-0053 (the project runs on the
-  mini PC), with pushing disabled on purpose.
+## What they share
 
-So: **use a second Alpaca paper account for Click Trading**, with its own keys.
+- **The design system.** Click Trading's interface is built on the design system of the
+  stockbot's monitoring console: the design tokens (`packages/ui/src/tokens.css`, in a dark-first
+  variant), the UI primitives (`packages/ui/src/primitives.tsx`: Card, Stat, Delta, Odometer,
+  Pill, Chip and Segmented), number formatting (`packages/ui/src/format.ts`) and the chart theme
+  (`apps/trading/src/chartTheme.ts`).
+- **The watchlist.** Click Trading can import the stockbot's watchlist from a local
+  trading-stockbot checkout: in **Settings → Data**, enter the checkout's folder under **Import
+  watchlist from trading-stockbot** and choose **Import**. The import only reads. Stocks come over
+  as they are, crypto pairs become `<SYMBOL>/USD`, and instruments Alpaca cannot trade are
+  skipped.
 
-## What is reused
+## What they keep apart
 
-| From the stockbot (commit `3a421b3`) | Into |
-| --- | --- |
-| `ui/src/design/tokens.css` | `packages/ui/src/tokens.css` (dark-first variant) |
-| `ui/src/design/primitives.tsx` (+ CSS) | `packages/ui/src/primitives.tsx` (Card, Stat, Delta, Odometer, Pill, Chip, Segmented) |
-| `ui/src/design/format.ts` | `packages/ui/src/format.ts` |
-| `ui/src/charts/chartTheme.ts` | `apps/trading/src/chartTheme.ts` |
-| `configs/market/watchlists.yaml` | read at runtime by Settings → Data → Import (stocks and crypto; CFDs skipped) |
+- **Separate Alpaca paper accounts.** The stockbot treats any order it did not place as a fault and
+  pauses itself, so manual orders on its account would stop it. Give Click Trading its own Alpaca
+  paper account, with its own keys.
+- **Separate credentials.** Click Trading keeps its keys under its own `click-trading` entries in
+  the system's credential store and never reads the stockbot's;
+  `keys::tests::never_shares_the_stockbot_entry` checks this.
+- **One-way data.** Click Trading reads the watchlist and nothing else. It never writes to the
+  stockbot's folder, never uses its keys and never trades its account.
 
-## A "Click Trading" page in the stockbot console (not done here)
+## Next steps
 
-Allowed by the stockbot's rules only as a **view**: for example a page listing Click Trading's
-exported journal. It belongs on the mini PC where the stockbot now lives, and would need the
-console's read-only tests to keep passing. Steps, if wanted later:
-
-1. Point the console at `%APPDATA%\click-trading\exports\` (read-only).
-2. Add `ui/src/features/clicktrading/ClickTrading.tsx`, a route in `ui/src/app/App.tsx`, a `NAV`
-   entry in `ui/src/app/Shell.tsx`, and the page list in `CommandPalette.tsx`.
-3. Serve the CSV through a GET route in `ui/server/index.ts`; no broker client, no writes.
+The [roadmap](../README.md#roadmap) lists what comes next for the initiative: one journal format
+for automated and manual trades, ready for research, and shared instruments, watchlists and risk
+limits across both systems.

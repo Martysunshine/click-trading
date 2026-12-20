@@ -1,8 +1,12 @@
 # Journal and export format
 
-The journal is SQLite at `%APPDATA%\click-trading\journal.db` (`crates/journal`). `events` and
-`fills` are append-only; `orders` is one row per order, updated as the broker reports progress.
-All money and quantities are decimal strings.
+The journal is a SQLite database, `journal.db` (`crates/journal`), in Click Trading's data folder:
+`%APPDATA%\click-trading` on Windows, `~/Library/Application Support/click-trading` on macOS and
+`~/.config/click-trading` on Linux. `events` and `fills` are append-only; `orders` is one row per
+order, updated as the broker reports progress. All money and quantities are decimal strings.
+
+**Export** (bottom panel or Settings → Data) writes the two files below to the `exports` folder
+next to the journal.
 
 ## orders-YYYYMMDD-HHMMSS.csv
 
@@ -36,7 +40,7 @@ detail), `order_intent`, `order_update`, `session_end`.
 
 ## Reading it
 
-DuckDB (the stockbot's research tooling):
+With DuckDB, for example:
 
 ```sql
 SELECT symbol, action, count(*) AS orders, avg(slippage_per_unit) AS avg_slip

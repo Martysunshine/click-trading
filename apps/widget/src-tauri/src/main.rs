@@ -36,12 +36,20 @@ use worker::{Cmd, Job, WidgetState, Worker};
 /// A freshly shown panel ignores losing focus for this long (Windows may not hand focus over).
 const BLUR_GRACE: Duration = Duration::from_millis(500);
 
+/// A click on the menu-bar icon can take focus from the panel just before it arrives as a
+/// click; within this long after hiding that way, the click must not show the panel again.
+#[cfg(target_os = "macos")]
+const TOGGLE_GRACE: Duration = Duration::from_millis(300);
+
 struct Panel {
     prefs: PanelPrefs,
     shown_at: Instant,
     last_saved: Instant,
     /// Position or size changed since the last write to disk.
     unsaved: bool,
+    /// When losing focus last hid the panel.
+    #[cfg(target_os = "macos")]
+    hidden_at: Option<Instant>,
 }
 
 impl Panel {
@@ -334,7 +342,8 @@ fn monitor_at(w: &WebviewWindow, x: i32, y: i32) -> Option<Monitor> {
 
 /// Size the panel to what the user last chose (or the default), shrunk to fit the usable area
 /// of the screen it opens on. Runs before every show, so a smaller display never cuts it off.
-fn fit_to_screen(w: &WebviewWindow, prefs: &PanelPrefs, m: &Monitor) {
+/// Returns that size in physical pixels.
+fn fit_to_screen(w: &WebviewWindow, prefs: &PanelPrefs, m: &Monitor) -> (i32, i32) {
     let screen = m.work_area().size.to_logical::<f64>(m.scale_factor());
     let wanted = (
         prefs.width.unwrap_or(panel::DEFAULT_SIZE.0),
@@ -351,15 +360,28 @@ fn fit_to_screen(w: &WebviewWindow, prefs: &PanelPrefs, m: &Monitor) {
     if !same {
         let _ = w.set_size(LogicalSize::new(width as f64, height as f64));
     }
+    let scale = m.scale_factor();
+    (
+        (width as f64 * scale).round() as i32,
+        (height as f64 * scale).round() as i32,
+    )
 }
 
-/// Next to the tray icon (above it for a bottom taskbar), or the screen's bottom-right corner
-/// when opened another way. The caller keeps the result on screen.
-fn near_tray(w: &WebviewWindow, rect: Option<Rect>, m: &Monitor) -> (i32, i32) {
-    let (ww, wh) = w
-        .outer_size()
-        .map(|s| (s.width as i32, s.height as i32))
-        .unwrap_or((0, 0));
+/// The panel's outer size in physical pixels. GTK reports 0×0 for a window that has never been
+/// shown, which would put the panel at the very edge of the screen, so fall back to `fitted`,
+/// the size `fit_to_screen` just asked for. Windows and macOS always report the real size.
+fn panel_size(w: &WebviewWindow, fitted: (i32, i32)) -> (i32, i32) {
+    match w.outer_size() {
+        Ok(s) if s.width > 1 && s.height > 1 => (s.width as i32, s.height as i32),
+        _ => fitted,
+    }
+}
+
+/// Next to the tray icon (above it for a bottom taskbar, below it for macOS's menu bar), or,
+/// when opened another way, the corner where the tray usually is: bottom-right on Windows,
+/// top-right on macOS and Linux (whose tray menus give no icon position). The caller keeps the
+/// result on screen.
+fn near_tray(rect: Option<Rect>, m: &Monitor, (ww, wh): (i32, i32)) -> (i32, i32) {
     let (ax, ay, aw, ah) = work_area(m);
     let scale = m.scale_factor();
     match rect {
@@ -374,16 +396,13 @@ fn near_tray(w: &WebviewWindow, rect: Option<Rect>, m: &Monitor) -> (i32, i32) {
             };
             (x, y)
         }
-        None => (ax + aw - ww - 12, ay + ah - wh - 12),
+        None if cfg!(windows) => (ax + aw - ww - 12, ay + ah - wh - 12),
+        None => (ax + aw - ww - 12, ay + 12),
     }
 }
 
 /// Put the panel at `pos`, moved just enough that all of it is on the screen's usable area.
-fn place_inside(w: &WebviewWindow, pos: (i32, i32), m: &Monitor) {
-    let size = w
-        .outer_size()
-        .map(|s| (s.width as i32, s.height as i32))
-        .unwrap_or((0, 0));
+fn place_inside(w: &WebviewWindow, pos: (i32, i32), m: &Monitor, size: (i32, i32)) {
     let (x, y) = panel::keep_inside(pos, size, work_area(m));
     let _ = w.set_position(PhysicalPosition::new(x, y));
 }
@@ -426,9 +445,9 @@ fn show_panel(app: &AppHandle, rect: Option<Rect>) {
                 .or_else(|| w.primary_monitor().ok().flatten()),
         };
         if let Some(m) = monitor {
-            fit_to_screen(&w, &p.prefs, &m);
-            let pos = pinned_at.unwrap_or_else(|| near_tray(&w, rect, &m));
-            place_inside(&w, pos, &m);
+            let size = panel_size(&w, fit_to_screen(&w, &p.prefs, &m));
+            let pos = pinned_at.unwrap_or_else(|| near_tray(rect, &m, size));
+            place_inside(&w, pos, &m, size);
         }
         p.shown_at = Instant::now();
     }
@@ -441,10 +460,29 @@ fn toggle_panel(app: &AppHandle, rect: Option<Rect>) {
     if let Some(w) = app.get_webview_window("panel") {
         if w.is_visible().unwrap_or(false) {
             let _ = w.hide();
-        } else {
+        } else if !just_hidden_by_this_click(app) {
             show_panel(app, Some(rect).flatten());
         }
     }
+}
+
+/// Did the click that arrives now already hide the panel by taking its focus?
+#[cfg(target_os = "macos")]
+fn just_hidden_by_this_click(app: &AppHandle) -> bool {
+    app.try_state::<AppState>()
+        .and_then(|state| {
+            state
+                .panel
+                .lock()
+                .ok()
+                .map(|p| p.hidden_at.is_some_and(|t| t.elapsed() < TOGGLE_GRACE))
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn just_hidden_by_this_click(_app: &AppHandle) -> bool {
+    false
 }
 
 fn tray_tooltip(s: &WidgetState) -> String {
@@ -458,11 +496,101 @@ fn tray_tooltip(s: &WidgetState) -> String {
             "Click Widget: {}",
             s.keys
                 .iter()
-                .map(|k| k.pc_describe.clone().unwrap_or_else(|| k.describe.clone()))
+                .map(|k| display_chord(k.pc_describe.as_deref().unwrap_or(&k.describe)))
                 .collect::<Vec<_>>()
                 .join(" · ")
         ),
     }
+}
+
+/// A canonical chord ("Ctrl+Shift+Alt+Win+K") in this system's words, for text that goes
+/// straight to the system (the tray tooltip). Windows shows it as stored. Display only: what is
+/// stored, or sent to the panel, stays canonical; the panel converts its own text
+/// (`displayChord` in packages/ui/src/platform.ts, which this mirrors).
+#[cfg(windows)]
+fn display_chord(text: &str) -> String {
+    text.to_string()
+}
+
+#[cfg(target_os = "macos")]
+fn display_chord(text: &str) -> String {
+    chord_in(text, &MAC_MODIFIERS)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn display_chord(text: &str) -> String {
+    chord_in(text, &LINUX_MODIFIERS)
+}
+
+/// The canonical modifiers, in the order a Mac lists them (Control, Option, Shift, Command), with
+/// the names it uses.
+#[cfg(any(target_os = "macos", test))]
+const MAC_MODIFIERS: [(&str, &str); 4] = [
+    ("Ctrl", "Ctrl"),
+    ("Alt", "Option"),
+    ("Shift", "Shift"),
+    ("Win", "Cmd"),
+];
+
+/// The canonical modifiers on Linux: the Windows key is Super.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+const LINUX_MODIFIERS: [(&str, &str); 4] = [
+    ("Ctrl", "Ctrl"),
+    ("Shift", "Shift"),
+    ("Alt", "Alt"),
+    ("Win", "Super"),
+];
+
+/// `text` with its modifiers renamed and put in the order `modifiers` gives, the keys after them
+/// as they were. Anything that is not a chord (a command, a media key) comes back unchanged.
+#[cfg(any(not(windows), test))]
+fn chord_in(text: &str, modifiers: &[(&str, &str); 4]) -> String {
+    let Some(parts) = chord_parts(text) else {
+        return text.to_string();
+    };
+    let is_modifier = |p: &str| modifiers.iter().any(|(m, _)| *m == p);
+    modifiers
+        .iter()
+        .filter(|(m, _)| parts.contains(m))
+        .map(|(_, shown)| *shown)
+        .chain(parts.iter().copied().filter(|&p| !is_modifier(p)))
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// "Ctrl+Shift+Num+" → its parts; `None` when the text is not a chord. Key names have no
+/// spaces: "Num+" is the one name with a "+", "key 0x87" the one with a space.
+#[cfg(any(not(windows), test))]
+fn chord_parts(text: &str) -> Option<Vec<&str>> {
+    let unnamed_key = |s: &str| {
+        s.len() >= 8
+            && s.starts_with("key 0x")
+            && s.as_bytes()[6..8]
+                .iter()
+                .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(b))
+    };
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let len = if unnamed_key(rest) {
+            8
+        } else if rest.starts_with("Num+") {
+            4
+        } else {
+            rest.find('+').unwrap_or(rest.len())
+        };
+        if len == 0 {
+            rest = &rest[1..]; // the "+" between two parts
+            continue;
+        }
+        parts.push(&rest[..len]);
+        rest = &rest[len..];
+    }
+    let chord = parts.join("+") == text
+        && parts
+            .iter()
+            .all(|p| p.starts_with("key 0x") || !p.chars().any(char::is_whitespace));
+    chord.then_some(parts)
 }
 
 fn main() {
@@ -474,6 +602,11 @@ fn main() {
     let launch = watch::Launch::from_args(&args);
     // Lets the plug-in helper see we are up, before anything slow happens.
     watch::mark_widget_running();
+    // Under Wayland a program cannot place its own windows, so the panel could not open by the
+    // tray. GTK's X11 backend (XWayland) can; GTK falls back to Wayland where there is no X11,
+    // and a GDK_BACKEND the user set still decides.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    gdk::set_allowed_backends("x11,wayland");
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -488,6 +621,18 @@ fn main() {
             Some(vec![watch::MINIMIZED_ARG]),
         ))
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            {
+                // A menu-bar app: no Dock icon, no app menu.
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                // macOS types shortcuts on the main thread.
+                let handle = app.handle().clone();
+                hostactions::set_main_thread(move |job| {
+                    if handle.run_on_main_thread(job).is_err() {
+                        eprintln!("could not reach the main thread to type a shortcut");
+                    }
+                });
+            }
             let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
             let (events_tx, _) = tokio::sync::broadcast::channel::<ToTrading>(256);
             let last: Arc<Mutex<Option<WidgetState>>> = Arc::new(Mutex::new(None));
@@ -496,6 +641,8 @@ fn main() {
                 shown_at: Instant::now(),
                 last_saved: Instant::now(),
                 unsaved: false,
+                #[cfg(target_os = "macos")]
+                hidden_at: None,
             }));
 
             // Keep the plug-in helper in step with its setting: now, and whenever it changes.
@@ -619,6 +766,10 @@ fn main() {
                             })
                             .unwrap_or(false);
                         if hide {
+                            #[cfg(target_os = "macos")]
+                            if let Ok(mut p) = panel_ev.lock() {
+                                p.hidden_at = Some(Instant::now());
+                            }
                             let _ = w2.hide();
                         }
                     }
@@ -708,4 +859,46 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chords_read_in_each_systems_words() {
+        let mac = |t: &str| chord_in(t, &MAC_MODIFIERS);
+        let linux = |t: &str| chord_in(t, &LINUX_MODIFIERS);
+        assert_eq!(mac("Win+L"), "Cmd+L");
+        assert_eq!(linux("Win+L"), "Super+L");
+        // A Mac lists Control, Option, Shift, Command.
+        assert_eq!(mac("Ctrl+Shift+Alt+Win+Esc"), "Ctrl+Option+Shift+Cmd+Esc");
+        assert_eq!(linux("Ctrl+Shift+Alt+Win+Esc"), "Ctrl+Shift+Alt+Super+Esc");
+        assert_eq!(mac("Shift+Win+5"), "Shift+Cmd+5");
+        assert_eq!(mac("Ctrl+Alt"), "Ctrl+Option");
+        // Key names with a "+" or a space, and several keys.
+        assert_eq!(mac("Alt+Num+"), "Option+Num+");
+        assert_eq!(linux("Win+key 0x87"), "Super+key 0x87");
+        assert_eq!(mac("Ctrl+A+B"), "Ctrl+A+B");
+        // Not chords: unchanged.
+        for text in [
+            "Volume up",
+            "Run: git commit -m 'a+b'",
+            "Open C:\\a+b c",
+            "tap Ctrl+C / hold Win+L",
+            "Terminal",
+            "nothing",
+            "Ctrl++",
+            "",
+        ] {
+            assert_eq!(mac(text), text);
+            assert_eq!(linux(text), text);
+        }
+        // Windows shows chords as stored.
+        #[cfg(windows)]
+        assert_eq!(
+            display_chord("Ctrl+Shift+Alt+Win+Esc"),
+            "Ctrl+Shift+Alt+Win+Esc"
+        );
+    }
 }

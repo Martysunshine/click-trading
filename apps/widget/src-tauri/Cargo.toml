@@ -31,3 +31,14 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# Typing shortcuts and media keys: CGEvent on macOS, the X11 XTest extension (pure Rust, no
+# libxdo) on Linux. Windows keeps its own SendInput code.
+[target.'cfg(not(windows))'.dependencies]
+enigo = { version = "0.6", default-features = false, features = ["x11rb"] }
+# flock() for the plug-in helper's "running" signals.
+libc = "0.2"
+
+# Prefer GTK's X11 backend (XWayland under Wayland) so the panel can be placed by the tray.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+gdk = "0.19"

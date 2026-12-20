@@ -8,6 +8,7 @@ import { SymbolHeader, Toasts, TopBar } from './components/Chrome';
 import { DeskPanel } from './components/DeskPanel';
 import { SettingsSheet } from './components/SettingsSheet';
 import { Watchlist } from './components/Watchlist';
+import { hotkeyOf } from './hotkeys';
 import s from './App.module.css';
 
 const HOTKEYS: Record<string, Action> = { b: 'buy', s: 'sell', f: 'flatten' };
@@ -53,7 +54,8 @@ export function App() {
     [toast],
   );
 
-  // Keyboard: Alt+B / Alt+S / Alt+F act, Alt+1..5 pick a size preset, Esc makes the desk safe.
+  // Keyboard: Alt+B / Alt+S / Alt+F act, Alt+1..5 pick a size preset (Option on a Mac), Esc makes
+  // the desk safe.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const cur = desk.current;
@@ -63,8 +65,8 @@ export function App() {
         void run(api.disarm);
         return;
       }
-      if (!e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
-      const k = e.key.toLowerCase();
+      const k = hotkeyOf(e);
+      if (k === null) return;
       const action = HOTKEYS[k];
       if (action) {
         e.preventDefault();

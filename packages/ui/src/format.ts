@@ -1,5 +1,5 @@
 /**
- * Number and time formatting. Ported from trading-stockbot ui/src/design/format.ts (3a421b3).
+ * Number and time formatting, adapted from the trading-stockbot console's design system.
  * Values arrive from Rust as decimal strings so money is never rounded through floats on the way.
  */
 import Decimal from 'decimal.js';

@@ -1,4 +1,4 @@
-//! The plug-in helper (`click-widget.exe --watch`).
+//! The plug-in helper (`click-widget --watch`).
 //!
 //! Click Widget notices the clicker only while it runs. So that plugging the clicker in always
 //! brings it up, even after Quit, a second copy of the same program runs as a helper: no window,
@@ -8,13 +8,15 @@
 //!
 //! The "Open when the clicker is plugged in" setting adds or removes it: a startup entry plus a
 //! helper started right away. Windows does not record every plug-in anywhere a scheduled task
-//! could react to, so something of ours has to be listening.
-//!
-//! macOS and Linux have this built in and need no resident helper: launchd can start a launch
-//! agent when a matching USB device appears, and a udev rule can start a systemd user unit.
-//! Those platforms get that route once the apps are built for them.
+//! could react to, so something of ours has to be listening; there it hears of arrivals from
+//! Windows. macOS and Linux could start a program on a plug-in only through a system-wide launch
+//! daemon or udev rule installed as administrator, so there the helper is a per-user login item
+//! (a launch agent, an XDG autostart entry) that looks for the pad every two seconds.
 
+use std::io::Write;
+#[cfg(windows)]
 use std::path::Path;
+use std::path::PathBuf;
 
 /// Run as the plug-in helper instead of the widget.
 pub const WATCH_ARG: &str = "--watch";
@@ -23,7 +25,9 @@ pub const PLUGGED_ARG: &str = "--plugged";
 /// Started at sign-in or by Click Trading: stay in the tray.
 pub const MINIMIZED_ARG: &str = "--minimized";
 
-/// Name of the helper's startup entry, as Task Manager shows it under Startup apps.
+/// Name of the helper's startup entry, as Task Manager shows it under Startup apps and Linux
+/// desktops list it among autostart apps. (A launch agent on macOS has no display name.)
+#[cfg(not(target_os = "macos"))]
 pub const RUN_VALUE: &str = "Click Widget helper";
 
 /// Why this copy of Click Widget was started.
@@ -51,7 +55,7 @@ impl Launch {
 }
 
 /// Does a device-interface path (`\\?\HID#VID_8089&PID_000C&MI_01&Col01#...`) belong to a clicker?
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 pub fn is_pad_interface(link: &str) -> bool {
     let needle = format!(
         "VID_{:04X}&PID_{:04X}",
@@ -62,17 +66,44 @@ pub fn is_pad_interface(link: &str) -> bool {
 }
 
 /// The helper's startup command: the program, quoted, then `--watch`.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 pub fn run_command(exe: &Path) -> String {
     format!("\"{}\" {WATCH_ARG}", exe.display())
+}
+
+fn log_path() -> PathBuf {
+    crate::config::data_dir().join("helper.log")
+}
+
+/// One line in `helper.log`, next to the settings (`%APPDATA%\click-trading` on Windows).
+fn log(msg: &str) {
+    let _ = std::fs::create_dir_all(crate::config::data_dir());
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path())
+    {
+        let _ = writeln!(
+            f,
+            "{} {msg}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+        );
+    }
+}
+
+/// Start a fresh log once the old one passes 64 KB.
+fn trim_log() {
+    let p = log_path();
+    if std::fs::metadata(&p).is_ok_and(|m| m.len() > 64 * 1024) {
+        let _ = std::fs::remove_file(&p);
+    }
 }
 
 #[cfg(windows)]
 mod imp {
     use std::ffi::c_void;
-    use std::io::Write;
     use std::os::windows::process::CommandExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::time::{Duration, Instant};
@@ -94,7 +125,10 @@ mod imp {
         WaitForMultipleObjects, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
     };
 
-    use super::{is_pad_interface, run_command, MINIMIZED_ARG, PLUGGED_ARG, RUN_VALUE, WATCH_ARG};
+    use super::{
+        is_pad_interface, log, run_command, trim_log, MINIMIZED_ARG, PLUGGED_ARG, RUN_VALUE,
+        WATCH_ARG,
+    };
 
     /// Held by Click Widget for as long as it runs.
     const WIDGET_MUTEX: &str = r"Local\ClickWidget.Running";
@@ -112,34 +146,6 @@ mod imp {
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    fn log_path() -> PathBuf {
-        crate::config::data_dir().join("helper.log")
-    }
-
-    /// One line in `%APPDATA%\click-trading\helper.log`.
-    fn log(msg: &str) {
-        let _ = std::fs::create_dir_all(crate::config::data_dir());
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_path())
-        {
-            let _ = writeln!(
-                f,
-                "{} {msg}",
-                chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
-            );
-        }
-    }
-
-    /// Start a fresh log once the old one passes 64 KB.
-    fn trim_log() {
-        let p = log_path();
-        if std::fs::metadata(&p).is_ok_and(|m| m.len() > 64 * 1024) {
-            let _ = std::fs::remove_file(&p);
-        }
     }
 
     /// Is a named mutex held by some process in this session?
@@ -455,11 +461,492 @@ mod imp {
     }
 }
 
+/// macOS and Linux: lock files say who is running, a login item starts the helper at sign-in,
+/// and the helper looks for the pad every two seconds.
+///
+/// Click Widget is told apart from Click Trading's connection to it: a connection to the
+/// widget's socket means Click Trading, so the "running" signal is a lock instead. Locks die
+/// with their process, so a crash never leaves a stale one behind.
 #[cfg(not(windows))]
 mod imp {
-    pub fn mark_widget_running() {}
-    pub fn apply(_on: bool) {}
-    pub fn run_helper() {}
+    use std::ffi::OsString;
+    use std::fs::{File, OpenOptions};
+    use std::os::unix::io::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    use clicker::device::hidapi::HidApi;
+
+    use super::{log, trim_log, MINIMIZED_ARG, PLUGGED_ARG, WATCH_ARG};
+
+    /// Share-locked by every running Click Widget.
+    const WIDGET_LOCK: &str = "widget.lock";
+    /// Locked by the helper; a second helper sees it and leaves.
+    const HELPER_LOCK: &str = "helper.lock";
+    /// Left by Click Widget to make the helper exit (the setting was turned off).
+    const HELPER_STOP: &str = "helper.stop";
+    /// How often the helper looks for the pad.
+    const POLL: Duration = Duration::from_secs(2);
+    /// Time for all of the pad's interfaces to arrive before Click Widget is started.
+    const SETTLE: Duration = Duration::from_millis(1500);
+    /// How often the helper looks for a stop request while it waits.
+    const TICK: Duration = Duration::from_millis(250);
+    /// How long a helper that was told to stop may take to go.
+    const STOP_WAIT: Duration = Duration::from_secs(3);
+
+    fn path(name: &str) -> PathBuf {
+        crate::config::data_dir().join(name)
+    }
+
+    fn open_lock(p: &Path) -> Option<File> {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(p)
+            .ok()
+    }
+
+    /// Try to lock without waiting: `libc::LOCK_SH` (shared) or `libc::LOCK_EX`. The lock lasts
+    /// as long as the file stays open.
+    fn try_lock(f: &File, kind: libc::c_int) -> Result<(), std::io::Error> {
+        // SAFETY: `f` is an open file for the whole call.
+        if unsafe { libc::flock(f.as_raw_fd(), kind | libc::LOCK_NB) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    fn is_busy(e: &std::io::Error) -> bool {
+        e.raw_os_error() == Some(libc::EWOULDBLOCK)
+    }
+
+    /// Does some process hold a lock on this file?
+    pub(super) fn held(p: &Path) -> bool {
+        match open_lock(p) {
+            // Got it: nobody holds it (closing the file lets go again).
+            Some(f) => try_lock(&f, libc::LOCK_EX).is_err_and(|e| is_busy(&e)),
+            None => false,
+        }
+    }
+
+    /// Lets the helper see that Click Widget is running. Called once, first thing.
+    pub fn mark_widget_running() {
+        static HELD: OnceLock<File> = OnceLock::new();
+        if let Some(f) = hold_shared(&path(WIDGET_LOCK)) {
+            let _ = HELD.set(f);
+        }
+    }
+
+    /// A shared lock on the file, kept while the returned file stays open. A helper looking at
+    /// the lock holds it for an instant, so a busy lock is tried again for a moment.
+    pub(super) fn hold_shared(p: &Path) -> Option<File> {
+        let f = open_lock(p)?;
+        let until = Instant::now() + Duration::from_secs(1);
+        loop {
+            match try_lock(&f, libc::LOCK_SH) {
+                Ok(()) => return Some(f),
+                Err(e) if is_busy(&e) && Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// The program to start, and to put in the login item: the AppImage itself when running
+    /// from one (the path inside it exists only while that copy runs).
+    fn launch_exe() -> Option<PathBuf> {
+        pick_exe(std::env::var_os("APPIMAGE"), std::env::current_exe().ok())
+    }
+
+    pub(super) fn pick_exe(
+        appimage: Option<OsString>,
+        current: Option<PathBuf>,
+    ) -> Option<PathBuf> {
+        if cfg!(target_os = "macos") {
+            return current;
+        }
+        appimage
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_file())
+            .or(current)
+    }
+
+    /// Start `exe arg` on its own: its own process group, so it is not taken down with
+    /// whatever started it. Its exit is collected when it ends, so it never lingers as a zombie.
+    fn spawn(mut cmd: Command) -> std::io::Result<()> {
+        let mut child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+
+    fn command(exe: &Path, arg: &str) -> Command {
+        let mut cmd = Command::new(exe);
+        cmd.arg(arg);
+        if let Some(dir) = exe.parent() {
+            cmd.current_dir(dir);
+        }
+        cmd
+    }
+
+    /// The .app around a program inside a bundle (`…/Click Widget.app/Contents/MacOS/x`).
+    #[cfg(target_os = "macos")]
+    pub(super) fn bundle_of(exe: &Path) -> Option<&Path> {
+        let macos = exe.parent()?;
+        let contents = macos.parent()?;
+        let app = contents.parent()?;
+        let named = |p: &Path, name: &str| p.file_name().is_some_and(|n| n == name);
+        (named(macos, "MacOS")
+            && named(contents, "Contents")
+            && app.extension().is_some_and(|e| e == "app"))
+        .then_some(app)
+    }
+
+    /// How to open Click Widget. macOS: through Launch Services (`open`), like a click in the
+    /// Finder, so it runs as an app of its own rather than as a child of the helper.
+    fn widget_command(exe: &Path, arg: &str) -> Command {
+        #[cfg(target_os = "macos")]
+        if let Some(app) = bundle_of(exe) {
+            let mut cmd = Command::new("/usr/bin/open");
+            cmd.arg("-a").arg(app).args(["--args", arg]);
+            return cmd;
+        }
+        command(exe, arg)
+    }
+
+    fn open_widget(arg: &str) {
+        let Some(exe) = launch_exe() else {
+            log("could not find Click Widget");
+            return;
+        };
+        match spawn(widget_command(&exe, arg)) {
+            Ok(()) => log(&format!("opened Click Widget ({arg})")),
+            Err(e) => log(&format!("could not open Click Widget: {e}")),
+        }
+    }
+
+    /// A program run from a disk image or a quarantine copy (macOS) or from inside an AppImage
+    /// without knowing where the AppImage is: gone after a restart, so no login item for it.
+    fn temporary(exe: &Path) -> bool {
+        let p = exe.to_string_lossy();
+        p.contains("/AppTranslocation/") || p.starts_with("/Volumes/") || p.contains("/.mount_")
+    }
+
+    /// Turn the helper on or off for this user: its login item, and a helper running now.
+    pub fn apply(on: bool) {
+        let (lock, stop) = (path(HELPER_LOCK), path(HELPER_STOP));
+        if !on {
+            login::remove();
+            stop_helper(&lock, &stop);
+            return;
+        }
+        let Some(exe) = launch_exe() else {
+            return;
+        };
+        // A development build never leaves a login item behind.
+        if !cfg!(debug_assertions) {
+            if temporary(&exe) {
+                log(
+                    "Click Widget runs from a temporary location, so the helper is not added to \
+                     the login items (on a Mac, move Click Widget to Applications first)",
+                );
+            } else {
+                login::install(&exe);
+            }
+        }
+        // A helper that was just told to stop may still be on its way out.
+        if stop.exists() && held(&lock) {
+            wait_until_free(&lock, STOP_WAIT);
+        }
+        if !held(&lock) {
+            if let Err(e) = spawn(command(&exe, WATCH_ARG)) {
+                log(&format!("could not start the helper: {e}"));
+            }
+        }
+    }
+
+    fn stop_helper(lock: &Path, stop: &Path) {
+        if !held(lock) {
+            return;
+        }
+        if let Err(e) = std::fs::write(stop, b"") {
+            log(&format!("could not tell the helper to stop: {e}"));
+            return;
+        }
+        wait_until_free(lock, STOP_WAIT);
+    }
+
+    fn wait_until_free(lock: &Path, limit: Duration) {
+        let until = Instant::now() + limit;
+        while held(lock) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The pad on the bus, looked up through one HID context kept for the helper's life.
+    struct Pads {
+        api: Option<HidApi>,
+        warned: bool,
+    }
+
+    impl Pads {
+        fn present(&mut self) -> bool {
+            match self.api.as_mut() {
+                Some(api) => {
+                    if api.refresh_devices().is_err() {
+                        return false;
+                    }
+                }
+                None => match HidApi::new() {
+                    Ok(api) => self.api = Some(api),
+                    Err(e) => {
+                        if !std::mem::replace(&mut self.warned, true) {
+                            log(&format!("cannot look for the clicker yet: {e}"));
+                        }
+                        return false;
+                    }
+                },
+            }
+            self.api
+                .as_ref()
+                .is_some_and(|api| !clicker::device::find(api).is_empty())
+        }
+    }
+
+    /// `click-widget --watch`: wait for the clicker and open Click Widget when it arrives.
+    pub fn run_helper() {
+        let (lock_path, stop, widget) = (path(HELPER_LOCK), path(HELPER_STOP), path(WIDGET_LOCK));
+        let Some(lock) = open_lock(&lock_path) else {
+            log("could not create helper.lock; not watching");
+            return;
+        };
+        if try_lock(&lock, libc::LOCK_EX).is_err() {
+            return; // another helper is already waiting
+        }
+        // A stop left for a helper that has just exited is not for us.
+        let _ = std::fs::remove_file(&stop);
+        trim_log();
+        log("helper started: waiting for the clicker (checking every 2 s)");
+
+        let mut pads = Pads {
+            api: None,
+            warned: false,
+        };
+        // Signed in with the pad already connected: bring Click Widget up in the tray.
+        let mut present = pads.present();
+        if present && !held(&widget) {
+            open_widget(MINIMIZED_ARG);
+        }
+        while pause(POLL, &stop) {
+            let now = pads.present();
+            if now && !present {
+                // Let every interface of the pad arrive and the system finish setting it up.
+                if !pause(SETTLE, &stop) {
+                    break;
+                }
+                if held(&widget) {
+                    log("clicker plugged in; Click Widget is already running");
+                } else {
+                    open_widget(PLUGGED_ARG);
+                }
+            }
+            present = now;
+        }
+        log("helper stopped");
+        drop(lock);
+    }
+
+    /// Wait for `d`, watching for a stop request. `false` once one came (it is used up).
+    fn pause(d: Duration, stop: &Path) -> bool {
+        let until = Instant::now() + d;
+        loop {
+            if std::fs::remove_file(stop).is_ok() {
+                return false;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            std::thread::sleep(left.min(TICK));
+        }
+    }
+
+    /// Write a file only if its content changed, through a temporary file so it is never seen
+    /// half written.
+    fn write_if_changed(file: &Path, content: &str) -> std::io::Result<()> {
+        if std::fs::read_to_string(file).is_ok_and(|old| old == content) {
+            return Ok(());
+        }
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = file.with_extension("tmp");
+        std::fs::write(&tmp, content)?;
+        std::fs::rename(&tmp, file)
+    }
+
+    /// The login item: a launch agent on macOS.
+    #[cfg(target_os = "macos")]
+    pub(super) mod login {
+        use std::path::{Path, PathBuf};
+
+        use super::super::{log, WATCH_ARG};
+        use super::write_if_changed;
+
+        pub const LABEL: &str = "com.clicktrading.widget.helper";
+
+        fn file() -> Option<PathBuf> {
+            dirs::home_dir().map(|home| {
+                home.join("Library/LaunchAgents")
+                    .join(format!("{LABEL}.plist"))
+            })
+        }
+
+        pub fn install(exe: &Path) {
+            let Some(file) = file() else { return };
+            if let Err(e) = write_if_changed(&file, &plist(exe)) {
+                log(&format!("could not add the helper to the login items: {e}"));
+            }
+        }
+
+        pub fn remove() {
+            if let Some(file) = file() {
+                super::remove(&file);
+            }
+        }
+
+        /// Starts the helper at sign-in, in the graphical session only, and never restarts it
+        /// (it ends when the setting is turned off).
+        pub fn plist(exe: &Path) -> String {
+            let args: String = [exe.to_string_lossy().as_ref(), WATCH_ARG]
+                .iter()
+                .map(|a| format!("\t\t<string>{}</string>\n", xml_escape(a)))
+                .collect();
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+                 \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+                 <plist version=\"1.0\">\n\
+                 <dict>\n\
+                 \t<key>Label</key>\n\
+                 \t<string>{LABEL}</string>\n\
+                 \t<key>ProgramArguments</key>\n\
+                 \t<array>\n\
+                 {args}\
+                 \t</array>\n\
+                 \t<key>RunAtLoad</key>\n\
+                 \t<true/>\n\
+                 \t<key>LimitLoadToSessionType</key>\n\
+                 \t<string>Aqua</string>\n\
+                 \t<key>AbandonProcessGroup</key>\n\
+                 \t<true/>\n\
+                 </dict>\n\
+                 </plist>\n"
+            )
+        }
+
+        pub fn xml_escape(s: &str) -> String {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace('\'', "&apos;")
+        }
+    }
+
+    /// The login item: an XDG autostart entry on Linux.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) mod login {
+        use std::path::{Path, PathBuf};
+
+        use super::super::{log, RUN_VALUE, WATCH_ARG};
+        use super::write_if_changed;
+
+        /// `$XDG_CONFIG_HOME/autostart` (`~/.config/autostart` by default).
+        fn file() -> Option<PathBuf> {
+            dirs::config_dir().map(|dir| dir.join("autostart/click-widget-helper.desktop"))
+        }
+
+        pub fn install(exe: &Path) {
+            let Some(file) = file() else { return };
+            if let Err(e) = write_if_changed(&file, &desktop_entry(exe)) {
+                log(&format!(
+                    "could not add the helper to the autostart apps: {e}"
+                ));
+            }
+        }
+
+        pub fn remove() {
+            if let Some(file) = file() {
+                super::remove(&file);
+            }
+        }
+
+        pub fn desktop_entry(exe: &Path) -> String {
+            format!(
+                "[Desktop Entry]\n\
+                 Type=Application\n\
+                 Name={RUN_VALUE}\n\
+                 Comment=Opens Click Widget when the clicker is plugged in\n\
+                 Exec={} {WATCH_ARG}\n\
+                 Terminal=false\n\
+                 NoDisplay=true\n\
+                 X-GNOME-Autostart-enabled=true\n",
+                exec_arg(&exe.to_string_lossy())
+            )
+        }
+
+        /// One argument of an Exec line, quoted when it has to be. Inside quotes `"`, `` ` ``,
+        /// `$` and `\` are escaped with a backslash, and every backslash is doubled again
+        /// because the file's string escapes are decoded first (Desktop Entry Specification);
+        /// `%` is doubled because it starts a field code.
+        pub fn exec_arg(s: &str) -> String {
+            const RESERVED: &str = " \t\n\"'\\><~|&;$*?#()`";
+            if !s.is_empty() && !s.chars().any(|c| RESERVED.contains(c)) {
+                return s.replace('%', "%%");
+            }
+            let mut out = String::from("\"");
+            for c in s.chars() {
+                match c {
+                    '"' | '`' | '$' => {
+                        out.push_str(r"\\");
+                        out.push(c);
+                    }
+                    '\\' => out.push_str(r"\\\\"),
+                    '\n' => out.push_str(r"\n"),
+                    '\t' => out.push_str(r"\t"),
+                    '%' => out.push_str("%%"),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+            out
+        }
+    }
+
+    fn remove(file: &Path) {
+        match std::fs::remove_file(file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log(&format!("could not remove {}: {e}", file.display())),
+        }
+    }
 }
 
 pub use imp::{apply, mark_widget_running, run_helper};
@@ -467,6 +954,7 @@ pub use imp::{apply, mark_widget_running, run_helper};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn launch_reason_comes_from_the_arguments() {
@@ -490,6 +978,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn recognises_the_pads_interfaces_only() {
         assert!(is_pad_interface(
@@ -507,6 +996,7 @@ mod tests {
         ));
     }
 
+    #[cfg(windows)]
     #[test]
     fn startup_command_quotes_the_path() {
         let cmd = run_command(Path::new(
@@ -516,5 +1006,115 @@ mod tests {
             cmd,
             r#""C:\Users\Me\AppData\Local\Click Widget\click-widget.exe" --watch"#
         );
+    }
+
+    /// A scratch folder of its own for a test, never the user's settings folder.
+    #[cfg(not(windows))]
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("click-widget-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn locks_show_who_is_running_and_die_with_their_holder() {
+        let dir = scratch("locks");
+        let lock = dir.join("widget.lock");
+        assert!(!imp::held(&lock), "nobody holds a fresh lock");
+        let widget = imp::hold_shared(&lock).expect("a shared lock");
+        assert!(imp::held(&lock), "a running widget is seen");
+        // A second widget (started again by hand) shares the lock instead of failing.
+        let second = imp::hold_shared(&lock).expect("shared locks coexist");
+        drop(widget);
+        assert!(imp::held(&lock));
+        drop(second);
+        assert!(!imp::held(&lock), "the lock goes with its holder");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn an_appimage_is_started_as_itself() {
+        let current = std::env::current_exe().unwrap();
+        assert_eq!(
+            imp::pick_exe(None, Some(current.clone())),
+            Some(current.clone())
+        );
+        // Not a real file, or not absolute: ignored.
+        assert_eq!(
+            imp::pick_exe(Some("relative.AppImage".into()), Some(current.clone())),
+            Some(current.clone())
+        );
+        assert_eq!(
+            imp::pick_exe(
+                Some("/no/such/Click.AppImage".into()),
+                Some(current.clone())
+            ),
+            Some(current.clone())
+        );
+        // A real file: used on Linux (macOS has no AppImages).
+        let image = scratch("appimage").join("Click Widget.AppImage");
+        std::fs::write(&image, b"").unwrap();
+        let expected = if cfg!(target_os = "macos") {
+            current.clone()
+        } else {
+            image.clone()
+        };
+        assert_eq!(
+            imp::pick_exe(Some(image.clone().into()), Some(current)),
+            Some(expected)
+        );
+        let _ = std::fs::remove_dir_all(image.parent().unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_launch_agent_starts_the_helper_at_sign_in_only() {
+        let exe = Path::new("/Applications/Click & <Widget>.app/Contents/MacOS/click-widget");
+        let plist = imp::login::plist(exe);
+        assert!(plist.contains(
+            "<string>/Applications/Click &amp; &lt;Widget&gt;.app/Contents/MacOS/click-widget</string>"
+        ));
+        assert!(plist.contains("<string>--watch</string>"));
+        assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
+        assert!(!plist.contains("KeepAlive"));
+        assert!(plist.contains("<string>com.clicktrading.widget.helper</string>"));
+        assert_eq!(imp::login::xml_escape(r#"a"b'c"#), "a&quot;b&apos;c");
+        assert_eq!(
+            imp::bundle_of(exe),
+            Some(Path::new("/Applications/Click & <Widget>.app"))
+        );
+        assert_eq!(
+            imp::bundle_of(Path::new("/usr/local/bin/click-widget")),
+            None
+        );
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn the_autostart_entry_quotes_the_program() {
+        use imp::login::{desktop_entry, exec_arg};
+        assert_eq!(exec_arg("/usr/bin/click-widget"), "/usr/bin/click-widget");
+        assert_eq!(
+            exec_arg("/home/me/Apps/Click Widget.AppImage"),
+            r#""/home/me/Apps/Click Widget.AppImage""#
+        );
+        // Quotes, dollars and backticks get one escape for Exec and one for the string rules;
+        // a backslash ends up as four.
+        assert_eq!(exec_arg(r#"/a "b" $c `d`"#), r#""/a \\"b\\" \\$c \\`d\\`""#);
+        assert_eq!(exec_arg(r"/a\b c"), r#""/a\\\\b c""#);
+        assert_eq!(exec_arg("/100%"), "/100%%");
+        assert_eq!(exec_arg("/a b/100%"), r#""/a b/100%%""#);
+        assert_eq!(exec_arg(""), r#""""#);
+
+        let entry = desktop_entry(Path::new("/opt/Click Widget/click-widget"));
+        assert!(entry.starts_with("[Desktop Entry]\n"));
+        assert!(entry.contains("\nExec=\"/opt/Click Widget/click-widget\" --watch\n"));
+        assert!(entry.contains("\nName=Click Widget helper\n"));
+        assert!(entry.contains("\nType=Application\n"));
+        assert!(entry.contains("\nTerminal=false\n"));
     }
 }

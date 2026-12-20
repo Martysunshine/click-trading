@@ -17,8 +17,14 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 hex = { workspace = true }
 
+# hidapi backend per OS: Windows talks to hid.dll directly. Elsewhere the default features build
+# hidapi's C library: hidraw on Linux (links libudev), IOKit on macOS.
 [target.'cfg(windows)'.dependencies]
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"], optional = true }
 
 [target.'cfg(not(windows))'.dependencies]
 hidapi = { version = "2.6", optional = true }
+
+# The user id in the Linux socket path, and in both ends' check of who is on the other side.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -10,6 +10,9 @@ dist/
 # Tauri generated
 apps/*/src-tauri/gen/schemas/
 
+# Release installers and checksums (scripts/release.mjs, docs/release.md)
+/release/
+
 # Local data, never committed
 *.db
 *.db-journal

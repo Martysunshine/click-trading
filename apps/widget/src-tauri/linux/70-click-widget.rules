@@ -1,0 +1,6 @@
+# Click Widget: access to the SayoDevice 1x3P clicker pad (USB 8089:000c) without root.
+#
+# The uaccess tag gives the user signed in at the computer read/write access to the pad's hidraw
+# nodes; nobody else gets it (MODE 0660, owner root). The click-widget .deb and .rpm install this
+# file to /usr/lib/udev/rules.d/. AppImage users install it once by hand, see docs/release.md.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="8089", ATTRS{idProduct}=="000c", MODE="0660", TAG+="uaccess"

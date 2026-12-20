@@ -1,4 +1,4 @@
-/** Chart theming from design tokens. Ported from trading-stockbot ui/src/charts/chartTheme.ts (3a421b3). */
+/** Chart theming from design tokens, adapted from the trading-stockbot console's chart theme. */
 import { useEffect, useState } from 'react';
 import { ColorType, CrosshairMode, type ChartOptions, type DeepPartial, type Time } from 'lightweight-charts';
 

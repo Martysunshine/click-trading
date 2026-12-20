@@ -1,6 +1,7 @@
 /** Typed bridge to the widget's Rust side. Shapes mirror apps/widget/src-tauri/src/worker.rs. */
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { os, type Os } from '@click/ui';
 
 export interface Rgb {
   r: number;
@@ -183,8 +184,19 @@ export function ledLook(a: LedAction, pressed: boolean): { color: string; patter
   return { color, pattern: 'solid' };
 }
 
-/** Browser KeyboardEvent -> the chord syntax the Rust side parses ("Ctrl+Shift+C"). */
-export function chordFromEvent(e: KeyboardEvent): string | null {
+/** `KeyboardEvent.key` of the modifier keys: a recorded shortcut waits for the key after them. */
+export const MODIFIER_KEYS = ['Control', 'Shift', 'Alt', 'Meta', 'Super', 'Hyper', 'OS'];
+/** The Win / Cmd / Super key: "Meta" in WebView2 and WKWebView, "Super" in WebKitGTK. */
+export const SUPER_KEYS = ['Meta', 'Super', 'Hyper', 'OS'];
+
+/**
+ * Browser KeyboardEvent -> the chord syntax the Rust side parses ("Ctrl+Shift+C"). Canonical on
+ * every OS: a Mac's Command key is "Win" and Option is "Alt".
+ *
+ * Linux: WebKitGTK names the Super key but leaves it out of `metaKey`, and GTK can report Alt as
+ * Alt plus Meta, so there the caller says whether a Super key is held (`superDown`).
+ */
+export function chordFromEvent(e: KeyboardEvent, superDown = false, target: Os = os): string | null {
   const code = e.code;
   let key: string | null = null;
   if (/^Key[A-Z]$/.test(code)) key = code.slice(3);
@@ -229,7 +241,7 @@ export function chordFromEvent(e: KeyboardEvent): string | null {
   if (e.ctrlKey) parts.push('Ctrl');
   if (e.shiftKey) parts.push('Shift');
   if (e.altKey) parts.push('Alt');
-  if (e.metaKey) parts.push('Win');
+  if (target === 'linux' ? superDown || (e.metaKey && !e.altKey) : e.metaKey) parts.push('Win');
   parts.push(key);
   return parts.join('+');
 }

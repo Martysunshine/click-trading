@@ -1,8 +1,9 @@
-//! Client side of the pipe to Click Widget, which owns the pad.
+//! Client side of the local channel to Click Widget, which owns the pad.
 //!
-//! Connects to `\\.\pipe\click-widget`, retrying every two seconds. If the widget is not running
-//! the first time we look, it is started once (minimised). Click Trading works without the
-//! widget or the pad: the on-screen keys and keyboard shortcuts do the same thing.
+//! Connects to the widget (the named pipe `\\.\pipe\click-widget` on Windows, a Unix socket on
+//! macOS and Linux; see [`clicker::ipc`]), retrying every two seconds. If the widget is not
+//! running the first time we look, it is started once (minimised). Click Trading works without
+//! the widget or the pad: the on-screen keys and keyboard shortcuts do the same thing.
 
 use std::time::Duration;
 
@@ -40,6 +41,7 @@ pub fn spawn(events: mpsc::Sender<PadIn>) -> mpsc::Sender<PadOut> {
 }
 
 /// Best-effort: start Click Widget if it is installed next to us or in its default location.
+#[cfg(windows)]
 fn launch_widget() {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -55,6 +57,47 @@ fn launch_widget() {
     if let Some(path) = candidates.into_iter().find(|p| p.exists()) {
         let _ = std::process::Command::new(path).arg("--minimized").spawn();
     }
+}
+
+/// Best-effort: have macOS start Click Widget in the background, wherever it is installed. By
+/// bundle id first (it survives a renamed app), then by name.
+#[cfg(target_os = "macos")]
+fn launch_widget() {
+    // `open` waits for Launch Services to answer; keep that off the async runtime.
+    std::thread::spawn(|| {
+        let open = |how: &str, app: &str| {
+            std::process::Command::new("open")
+                .args(["-g", how, app, "--args", "--minimized"])
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let _ = open("-b", "com.clicktrading.widget") || open("-a", "Click Widget");
+    });
+}
+
+/// Best-effort: start Click Widget from the same install, else from `PATH`.
+///
+/// The .deb and .rpm packages put both apps in `/usr/bin`, so the widget sits next to this
+/// binary. A Click Widget AppImage cannot be found: it can live anywhere and nothing records
+/// where. Inside our own AppImage a "sibling" would be in Click Trading's mount, which vanishes
+/// when it quits, so only `PATH` is tried there. If nothing is found, nothing starts; the
+/// widget's own autostart is what keeps it running.
+#[cfg(target_os = "linux")]
+fn launch_widget() {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let sibling = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("click-widget")))
+        .filter(|p| !crate::host::in_appimage() && p.is_file());
+    let mut cmd = crate::host::command(sibling.unwrap_or_else(|| "click-widget".into()));
+    // Its own process group, and no ties to our terminal: Ctrl+C or closing the terminal Click
+    // Trading was started from must not take the widget down too.
+    cmd.arg("--minimized")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let _ = crate::host::spawn_reaped(&mut cmd);
 }
 
 async fn run(events: mpsc::Sender<PadIn>, mut out: mpsc::Receiver<PadOut>) {
@@ -88,11 +131,18 @@ async fn connect() -> Option<tokio::net::windows::named_pipe::NamedPipeClient> {
         .ok()
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 async fn connect() -> Option<tokio::net::UnixStream> {
-    tokio::net::UnixStream::connect(std::env::temp_dir().join(format!("{}.sock", ipc::PIPE_NAME)))
+    let stream = tokio::net::UnixStream::connect(ipc::socket_path())
         .await
+        .ok()?;
+    // Trust only a Click Widget run by this user: without a session runtime dir, the Linux
+    // socket sits in the temp directory that every user shares.
+    stream
+        .peer_cred()
         .ok()
+        .filter(|c| ipc::is_current_user(c.uid()))?;
+    Some(stream)
 }
 
 async fn session<S>(stream: S, events: &mpsc::Sender<PadIn>, out: &mut mpsc::Receiver<PadOut>)

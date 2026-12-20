@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { KeyRound, ShieldCheck, X } from 'lucide-react';
-import { Button, Field, Segmented, cx } from '@click/ui';
+import { Button, Field, Segmented, cx, osWords } from '@click/ui';
 import { ACTION_LABEL, api, type Action, type DeskView, type RiskConfig } from '../api';
 import s from './SettingsSheet.module.css';
 
@@ -70,7 +70,7 @@ function BrokerSection({ d, run }: { d: DeskView; run: Run }) {
       />
       <div className={s.status}>
         {d.venue.has_keys ? <ShieldCheck size={15} /> : <KeyRound size={15} />}
-        <span>{d.venue.has_keys ? 'Paper keys saved in Windows Credential Manager' : 'No paper keys saved yet'}</span>
+        <span>{d.venue.has_keys ? `Paper keys saved in ${osWords.secretStore}` : 'No paper keys saved yet'}</span>
         {d.venue.has_keys && (
           <Button size="sm" variant="ghost" onClick={() => void run(api.clearCredentials, 'Keys removed')}>
             Remove
@@ -173,7 +173,7 @@ function PadSection({ d, run }: { d: DeskView; run: Run }) {
           ? `${d.pad.device.name}, firmware ${d.pad.device.firmware}. ${d.pad.claimed ? 'Its keys are driving the desk.' : 'Connected, not claimed.'}`
           : d.pad.widget
             ? 'Click Widget is running but no pad is plugged in.'
-            : 'Start Click Widget to use the pad. The on-screen keys and Alt shortcuts work without it.'}
+            : `Start Click Widget to use the pad. The on-screen keys and ${osWords.modifiers.Alt} shortcuts work without it.`}
       </p>
       {[0, 1, 2].map((i) => (
         <div key={i} className={s.keymapRow}>
@@ -234,7 +234,7 @@ function DataSection({ d, run }: { d: DeskView; run: Run }) {
           ]}
         />
       </div>
-      <p className={s.note}>Journal, settings and exports live in %APPDATA%\click-trading.</p>
+      <p className={s.note}>{`Journal, settings and exports live in ${osWords.dataFolder}.`}</p>
     </section>
   );
 }

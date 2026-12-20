@@ -1,4 +1,7 @@
 * text=auto eol=lf
+# Shell scripts and udev rules break with CRLF line endings, whatever the checkout platform.
+*.sh text eol=lf
+*.rules text eol=lf
 *.png binary
 *.ico binary
 *.icns binary

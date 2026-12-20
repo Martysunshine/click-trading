@@ -36,13 +36,19 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
-    "windows": {
-      "nsis": {
-        "installMode": "currentUser",
-        "installerHooks": "./windows/hooks.nsh"
-      }
-    }
+    "publisher": "Red Orca",
+    "copyright": "© 2026 Red Orca",
+    "license": "LicenseRef-RedOrca-Noncommercial-1.0.0",
+    "homepage": "https://github.com/Martysunshine/click-trading",
+    "category": "Utility",
+    "shortDescription": "Keys and lights for the SayoDevice 1x3P three-key macro pad",
+    "longDescription": "Click Widget is a tray app for the SayoDevice 1x3P, a three-key USB macro pad (the clicker). It remaps the keys to single keys, shortcuts or actions, sets the lights and their brightness, and backs up the pad's own settings before anything is changed. Click Trading talks to the pad through it.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
   }
 }

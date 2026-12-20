@@ -8,9 +8,11 @@ tired, distracted or fast. These are enforced in code; the file names say where.
 - **Paper only.** `crates/broker/src/alpaca.rs` hard-codes Alpaca's paper hosts. There is no
   live adapter and no setting that changes the host. `alpaca::tests::endpoints_are_paper_only`
   fails if a live trading host appears in the broker sources.
-- **Keys** live in Windows Credential Manager under `click-trading/alpaca-paper:*`
-  (`apps/trading/src-tauri/src/keys.rs`). The stockbot's entry (`ai-stock-trader/...`) is never
-  read; a test asserts it. A key ID that looks like a live key triggers a warning.
+- **Keys** live in the system's credential store (Windows Credential Manager, the macOS Keychain,
+  or the Secret Service on Linux) under Click Trading's own `click-trading/alpaca-paper:*` entries
+  (`apps/trading/src-tauri/src/keys.rs`), never in a file. The trading-stockbot's keys are never
+  read; `keys::tests::never_shares_the_stockbot_entry` asserts it. A key ID that looks like a live
+  key triggers a warning.
 
 ## Pressing
 
@@ -36,7 +38,7 @@ All in `apps/trading/src-tauri/src/actions.rs` (pure, unit-tested) and `desk.rs`
   broker refuses a repeated id, so a duplicate submission cannot create a second order.
 - A timeout or server error is an **unknown outcome**: the order is never resubmitted. The desk
   turns safe and looks the order up by `client_order_id` every 2 s for 30 s, then records whether it
-  exists (`desk::resolve`). Same rule as the stockbot's ADR-0006.
+  exists (`desk::resolve`).
 
 ## The pad
 
@@ -59,3 +61,6 @@ All in `apps/trading/src-tauri/src/actions.rs` (pure, unit-tested) and `desk.rs`
   key lands.
 - Holidays are not in the extended-hours check; Alpaca rejects orders on closed days.
 - Free Alpaca market data is IEX only (a fraction of US volume) and at most 30 streamed symbols.
+- The same code enforces these rules on Windows, macOS and Linux, but the pad's behaviour (layers,
+  lights, quick lock) has been verified with the hardware on Windows only; the macOS and Linux
+  builds are previews.

@@ -1,10 +1,13 @@
 //! Talking to a real pad over hidapi.
 //!
-//! Only the vendor collection (usage page `0xFF11`) is opened. Windows owns the keyboard and
-//! mouse collections exclusively, so this never sees or blocks ordinary typing.
+//! Only the vendor collection (usage page `0xFF11`) is used. On Windows it is a device of its
+//! own, and Windows owns the keyboard and mouse collections exclusively. On Linux (hidraw) and
+//! macOS the handle is the pad's whole USB interface, which also carries its keyboard, mouse and
+//! media-key collections: their reports reach us too and are skipped, and the handle is opened
+//! shared. Either way this never takes ordinary typing on the pad for ours, nor blocks it.
 
 use std::collections::VecDeque;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::time::{Duration, Instant};
 
 pub use hidapi;
@@ -18,11 +21,26 @@ use crate::{PRODUCT_ID, USAGE_PAGE_V2, USAGE_V2, VENDOR_ID};
 const REPLY_TIMEOUT: Duration = Duration::from_millis(600);
 /// Upper bound when enumerating keys / LEDs, far above any SayoDevice pad.
 const MAX_SLOTS: u8 = 64;
+/// Other collections' reports skipped in one wait before it gives up (Linux and macOS only see
+/// them). A bound only; typing on the pad sends a few per key press.
+const MAX_SKIPPED: usize = 256;
+
+/// What to do when the operating system keeps the pad from us. Click Widget shows it as it is.
+#[cfg(target_os = "linux")]
+const ACCESS_DENIED: &str = "Linux denied access to the clicker. Install the Click Widget udev rule (see the user guide) and replug it.";
+#[cfg(target_os = "macos")]
+const ACCESS_DENIED: &str = "macOS denied access to the clicker. Allow Click Widget in System Settings > Privacy & Security > Input Monitoring, then quit and reopen it.";
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const ACCESS_DENIED: &str = "The operating system denied access to the clicker.";
 
 #[derive(Debug, Error)]
 pub enum DeviceError {
     #[error("no SayoDevice pad with the API v2 vendor channel is connected")]
     NotFound,
+    /// The OS refused to open the pad: no udev rule on Linux, no Input Monitoring permission on
+    /// macOS. Never returned on Windows.
+    #[error("{ACCESS_DENIED}")]
+    AccessDenied,
     #[error("HID error: {0}")]
     Hid(#[from] hidapi::HidError),
     #[error(transparent)]
@@ -57,21 +75,101 @@ pub struct Found {
     pub serial: String,
 }
 
-/// Every connected pad that exposes the API v2 vendor channel.
+/// Every connected pad that exposes the API v2 vendor channel, each once.
+///
+/// Windows lists each HID collection under a path of its own. Linux (hidraw) and macOS list one
+/// entry per top-level collection, all sharing the USB interface's path; only the vendor
+/// collection's entry matches, and a path is never listed twice, so each pad still appears once.
 pub fn find(api: &HidApi) -> Vec<Found> {
-    api.device_list()
-        .filter(|d| {
-            d.vendor_id() == VENDOR_ID
-                && d.product_id() == PRODUCT_ID
-                && d.usage_page() == USAGE_PAGE_V2
-                && d.usage() == USAGE_V2
-        })
-        .map(|d| Found {
-            path: d.path().to_owned(),
-            product: d.product_string().unwrap_or("SayoDevice").to_string(),
-            serial: d.serial_number().unwrap_or("").to_string(),
-        })
-        .collect()
+    once_per_path(
+        api.device_list()
+            .filter(|d| is_vendor_channel(d.vendor_id(), d.product_id(), d.usage_page(), d.usage()))
+            .map(|d| Found {
+                path: d.path().to_owned(),
+                product: d.product_string().unwrap_or("SayoDevice").to_string(),
+                serial: d.serial_number().unwrap_or("").to_string(),
+            }),
+    )
+}
+
+/// The pad's API v2 vendor collection, as opposed to its keyboard, mouse, media-key and legacy
+/// vendor collections (see `docs/device.md`).
+fn is_vendor_channel(vendor_id: u16, product_id: u16, usage_page: u16, usage: u16) -> bool {
+    vendor_id == VENDOR_ID
+        && product_id == PRODUCT_ID
+        && usage_page == USAGE_PAGE_V2
+        && usage == USAGE_V2
+}
+
+/// One entry per device path: one open handle serves every collection under that path.
+fn once_per_path(found: impl IntoIterator<Item = Found>) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::new();
+    for f in found {
+        if !out.iter().any(|o| o.path == f.path) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// Open the pad's handle; when the OS refuses, say what the user can do about it.
+fn open_handle(api: &HidApi, path: &CStr) -> Result<HidDevice, DeviceError> {
+    // hidapi opens devices exclusively on macOS unless told otherwise. That would take the pad's
+    // whole USB interface from the system, so its keyboard and media keys would stop working
+    // while the widget runs (and taking a keyboard exclusively needs admin rights).
+    #[cfg(target_os = "macos")]
+    api.set_open_exclusive(false);
+    api.open_path(path).map_err(|e| {
+        if access_denied(path, &e) {
+            DeviceError::AccessDenied
+        } else {
+            DeviceError::Hid(e)
+        }
+    })
+}
+
+/// Linux: no udev rule gives this user the pad's hidraw node. hidapi words the failure in the
+/// user's language, so ask the OS itself for the reason.
+#[cfg(target_os = "linux")]
+fn access_denied(path: &CStr, _: &hidapi::HidError) -> bool {
+    path.to_str().is_ok_and(|p| {
+        p.starts_with("/dev/")
+            && std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(p)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    })
+}
+
+/// macOS: IOKit answered kIOReturnNotPermitted (`0xE00002E2`). macOS asks the user before an app
+/// may open a device that includes a keyboard (Input Monitoring), and the pad's interface does.
+#[cfg(target_os = "macos")]
+fn access_denied(_: &CStr, e: &hidapi::HidError) -> bool {
+    e.to_string().to_ascii_uppercase().contains("0XE00002E2")
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn access_denied(_: &CStr, _: &hidapi::HidError) -> bool {
+    false
+}
+
+/// Our report from one raw read, or `None` when it belongs to another collection.
+///
+/// hidapi puts the report ID in byte 0; some backends strip it, leaving 63 bytes. On Linux and
+/// macOS the pad's keyboard (30 bytes), mouse (5), media-key (3) and legacy vendor (64, another
+/// report ID) reports arrive on the same handle; none of them is taken for ours.
+fn our_report(raw: &[u8]) -> Option<[u8; REPORT_LEN]> {
+    let mut r = [0u8; REPORT_LEN];
+    match raw.len() {
+        REPORT_LEN if raw[0] == v2::REPORT_ID => r.copy_from_slice(raw),
+        n if n == REPORT_LEN - 1 => {
+            r[0] = v2::REPORT_ID;
+            r[1..].copy_from_slice(raw);
+        }
+        _ => return None,
+    }
+    Some(r)
 }
 
 pub struct Clicker {
@@ -91,7 +189,7 @@ impl Clicker {
     }
 
     pub fn open_found(api: &HidApi, found: Found) -> Result<Self, DeviceError> {
-        let dev = api.open_path(&found.path)?;
+        let dev = open_handle(api, &found.path)?;
         let mut c = Self {
             dev,
             found,
@@ -136,25 +234,25 @@ impl Clicker {
         Ok(())
     }
 
-    /// Read one raw report, normalising the report-ID byte across platforms.
+    /// Our next report (report-ID byte normalised across platforms), waiting at most `timeout`.
+    /// Reports from the pad's other collections are skipped without ending the wait.
     fn recv(&self, timeout: Duration) -> Result<Option<[u8; REPORT_LEN]>, DeviceError> {
+        let deadline = Instant::now() + timeout;
         let mut buf = [0u8; REPORT_LEN + 1];
-        let n = self
-            .dev
-            .read_timeout(&mut buf, timeout.as_millis().min(i32::MAX as u128) as i32)?;
-        let mut r = [0u8; REPORT_LEN];
-        match n {
-            0 => return Ok(None),
-            REPORT_LEN if buf[0] == v2::REPORT_ID => r.copy_from_slice(&buf[..REPORT_LEN]),
-            // Some backends strip the report ID.
-            l if l == REPORT_LEN - 1 => {
-                r[0] = v2::REPORT_ID;
-                r[1..].copy_from_slice(&buf[..REPORT_LEN - 1]);
+        for _ in 0..=MAX_SKIPPED {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let n = self
+                .dev
+                .read_timeout(&mut buf, left.as_millis().min(i32::MAX as u128) as i32)?;
+            if n == 0 {
+                return Ok(None);
             }
-            _ => return Ok(None), // another report on this collection; not ours
+            if let Some(r) = our_report(&buf[..n]) {
+                trace("RX", &r);
+                return Ok(Some(r));
+            }
         }
-        trace("RX", &r);
-        Ok(Some(r))
+        Ok(None)
     }
 
     /// Queue broadcast items; report a device-side checksum rejection.
@@ -459,5 +557,79 @@ fn decode_string(status: Status, d: &[u8]) -> String {
     } else {
         let end = d.iter().position(|&b| b == 0).unwrap_or(d.len());
         String::from_utf8_lossy(&d[..end]).into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_api_v2_collection_is_the_vendor_channel() {
+        assert!(is_vendor_channel(VENDOR_ID, PRODUCT_ID, 0xFF11, 0x0002));
+        // The pad's other collections (docs/device.md): keyboard, legacy vendor, mouse, media keys.
+        for (page, usage) in [
+            (0x0001, 0x0006),
+            (0xFF00, 0x0001),
+            (0x0001, 0x0002),
+            (0x000C, 0x0001),
+        ] {
+            assert!(!is_vendor_channel(VENDOR_ID, PRODUCT_ID, page, usage));
+        }
+        assert!(!is_vendor_channel(0x046D, PRODUCT_ID, 0xFF11, 0x0002));
+        assert!(!is_vendor_channel(VENDOR_ID, 0x000D, 0xFF11, 0x0002));
+    }
+
+    #[test]
+    fn a_pad_is_listed_once_per_path() {
+        let found = |path: &str, serial: &str| Found {
+            path: CString::new(path).unwrap(),
+            product: "SayoDevice 1x3P".into(),
+            serial: serial.into(),
+        };
+        let pads = once_per_path([
+            found("/dev/hidraw3", "A"),
+            found("/dev/hidraw3", "A"),
+            found("/dev/hidraw7", "B"),
+        ]);
+        let paths: Vec<_> = pads.iter().map(|p| p.path.to_str().unwrap()).collect();
+        assert_eq!(paths, ["/dev/hidraw3", "/dev/hidraw7"]);
+    }
+
+    #[test]
+    fn reports_from_other_collections_are_not_ours() {
+        let mut ours = [0u8; REPORT_LEN];
+        ours[0] = v2::REPORT_ID;
+        ours[1] = 0x8C;
+        ours[63] = 0x5A;
+        assert_eq!(our_report(&ours), Some(ours));
+        // A backend that strips the report ID.
+        assert_eq!(our_report(&ours[1..]), Some(ours));
+
+        let mut legacy = [0u8; REPORT_LEN];
+        legacy[0] = 0x02;
+        let keyboard = [0x03u8; 30];
+        let mouse = [0x04u8; 5];
+        let media = [0x05u8; 3];
+        for raw in [&legacy[..], &keyboard, &mouse, &media, &[]] {
+            assert_eq!(our_report(raw), None, "{} bytes", raw.len());
+        }
+        // A 65-byte read is not a report of ours either.
+        assert_eq!(our_report(&[v2::REPORT_ID; REPORT_LEN + 1]), None);
+    }
+
+    #[test]
+    fn access_denied_says_what_to_do() {
+        let text = DeviceError::AccessDenied.to_string();
+        assert!(text.contains("denied access to the clicker"), "{text}");
+        if cfg!(target_os = "linux") {
+            assert!(
+                text.contains("udev rule") && text.contains("replug"),
+                "{text}"
+            );
+        }
+        if cfg!(target_os = "macos") {
+            assert!(text.contains("Input Monitoring"), "{text}");
+        }
     }
 }

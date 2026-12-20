@@ -45,6 +45,8 @@ const FLASH_FOR: Duration = Duration::from_millis(160);
 const ERROR_FOR: Duration = Duration::from_secs(6);
 /// One press of a brightness key changes the lights by this much, in percent.
 const BRIGHTNESS_STEP: u8 = 10;
+/// How often to look again whether this system lets Click Widget type.
+const TYPING_CHECK: Duration = Duration::from_secs(5);
 /// All three keys.
 const ALL_KEYS: u8 = 0b111;
 
@@ -228,6 +230,14 @@ pub struct Worker {
     ever_connected: bool,
     plug_seq: u64,
     error: Option<String>,
+    /// Why the pad cannot be opened (no access to it, no HID). Unlike `error`, which clears
+    /// after a while, it shows for as long as it lasts, through every retry.
+    connect_error: Option<String>,
+    /// Whether this system lets Click Widget type, as last checked: it decides which keys
+    /// Click Widget performs and which stay on the pad. On macOS the Accessibility permission
+    /// can be granted, or taken back, while Click Widget runs.
+    typing: bool,
+    typing_checked: Instant,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -299,6 +309,9 @@ impl Worker {
             ever_connected: false,
             plug_seq: 0,
             error: None,
+            connect_error: None,
+            typing: hostactions::typing_available(),
+            typing_checked: Instant::now(),
         }
     }
 
@@ -337,6 +350,7 @@ impl Worker {
             let _ = pad.set_layer(0);
         }
         self.widget_mode = false;
+        hostactions::release_input();
     }
 
     // -- per-pad preferences -----------------------------------------------------------------
@@ -397,7 +411,7 @@ impl Worker {
             None => match HidApi::new() {
                 Ok(a) => a,
                 Err(e) => {
-                    self.error = Some(format!("HID unavailable: {e}"));
+                    self.connect_error = Some(format!("HID unavailable: {e}"));
                     return self.publish();
                 }
             },
@@ -406,12 +420,18 @@ impl Worker {
         let opened = found.map(|f| Clicker::open_found(&api, f));
         self.api = Some(api);
         match opened {
-            None => {}
+            None => {
+                // No pad on the bus: a problem opening the last one is no longer news.
+                if self.connect_error.take().is_some() {
+                    self.publish();
+                }
+            }
             Some(Err(e)) => {
-                self.error = Some(format!("Could not open the pad: {e}"));
+                self.connect_error = Some(format!("Could not open the pad: {e}"));
                 self.publish();
             }
             Some(Ok(mut pad)) => {
+                self.connect_error = None;
                 // A previous session may have left trading or widget mode on: reset it.
                 if pad.info.key_fn != 0 {
                     let _ = pad.set_layer(0);
@@ -897,8 +917,29 @@ impl Worker {
 
     // -- periodic work ----------------------------------------------------------------------
 
+    /// When typing becomes possible or impossible, keys move between Click Widget and the pad.
+    fn follow_typing(&mut self) {
+        if self.typing_checked.elapsed() < TYPING_CHECK {
+            return;
+        }
+        self.typing_checked = Instant::now();
+        let typing = hostactions::typing_available();
+        if typing == self.typing {
+            return;
+        }
+        self.typing = typing;
+        // While Click Trading has the keys, its release brings the layer up to date.
+        if self.pad.is_some() && self.claimed.is_none() {
+            if let Err(e) = self.sync_mode() {
+                self.error = Some(e);
+            }
+            self.publish();
+        }
+    }
+
     fn tick(&mut self) {
         self.expire_error();
+        self.follow_typing();
         let Some(pad) = self.pad.as_mut() else { return };
         // Keys: physical bitmap (bit set = released) plus any press broadcasts.
         let state = pad.key_state();
@@ -1523,7 +1564,7 @@ impl Worker {
                 .map(|p| p.name.clone())
                 .collect(),
             backups: self.backups(),
-            error: self.error.clone(),
+            error: self.error.clone().or_else(|| self.connect_error.clone()),
             plug_seq: self.plug_seq,
             locked: self.locked,
         };

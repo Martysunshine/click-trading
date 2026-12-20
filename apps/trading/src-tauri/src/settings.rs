@@ -1,4 +1,7 @@
-//! Desk settings, persisted as JSON in `%APPDATA%\click-trading\trading.json`.
+//! Desk settings, persisted as JSON in `trading.json` in the user's config folder:
+//! `%APPDATA%\click-trading` on Windows, `~/Library/Application Support/click-trading` on macOS,
+//! `~/.config/click-trading` (or `$XDG_CONFIG_HOME/click-trading`) on Linux. The journal and
+//! exports live there too.
 
 use std::path::PathBuf;
 

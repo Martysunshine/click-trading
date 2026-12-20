@@ -1,6 +1,6 @@
 /**
- * Shared primitives. Card, Stat, Delta, Odometer, Pill, Chip and Segmented are ported from the
- * trading-stockbot console (ui/src/design/primitives.tsx at 3a421b3); Button and Field are new.
+ * Shared primitives. Card, Stat, Delta, Odometer, Pill, Chip and Segmented are adapted from the
+ * trading-stockbot console's design system; Button and Field are new.
  */
 import { useId, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { motion, useReducedMotion } from 'motion/react';

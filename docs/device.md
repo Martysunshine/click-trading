@@ -1,7 +1,7 @@
 # The clicker: SayoDevice 1x3P
 
-Facts below were read from the real pad on 2026-12-19 with `clicker info` / `backup` / `keystate` /
-`watch` / `layer` / `bench`, unless marked otherwise. Nothing was ever saved to flash.
+Facts below were read from the real pad on Windows on 2026-12-19 with `clicker info` / `backup` /
+`keystate` / `watch` / `layer` / `bench`, unless marked otherwise. Nothing was ever saved to flash.
 
 ## Identity
 
@@ -20,15 +20,33 @@ Facts below were read from the real pad on 2026-12-19 with `clicker info` / `bac
 
 | Collection | Usage page / usage | Reports | Use |
 | --- | --- | --- | --- |
-| MI_00 | `0x0001` / `0x0006` keyboard | in 9, out 2 | boot keyboard (Windows-owned) |
+| MI_00 | `0x0001` / `0x0006` keyboard | in 9, out 2 | boot keyboard (owned by the OS) |
 | MI_01 COL01 | `0xFF00` / `0x01` | 64 / 64 | legacy vendor protocol v1 (unused) |
 | **MI_01 COL02** | **`0xFF11` / `0x02`** | **64 / 64** | **vendor API v2: this software** |
-| MI_01 COL03 | keyboard (N-key) | in 30 | Windows-owned |
-| MI_01 COL04 | mouse | in 5 | Windows-owned |
+| MI_01 COL03 | keyboard (N-key) | in 30 | owned by the OS |
+| MI_01 COL04 | mouse | in 5 | owned by the OS |
 | MI_01 COL05 | consumer control | in 3 | media keys |
 
 Windows opens keyboard and mouse collections exclusively, so applications cannot read the pad's
-key reports directly. The vendor collection is shared and openable.
+key reports directly. The vendor collection is shared and openable, and Windows presents it as a
+device of its own.
+
+### Linux and macOS
+
+- **The vendor collection shares USB interface 1.** On Linux (hidraw) and macOS the system does not
+  split MI_01 into separate devices: opening the vendor collection opens the whole interface, which
+  also carries the N-key keyboard, mouse and consumer-control collections. Their reports arrive on
+  the same handle and are recognised and skipped (`crates/clicker/src/device.rs`).
+- **Linux needs a udev rule.** hidraw nodes belong to root by default. The Click Widget `.deb` and
+  `.rpm` install `/usr/lib/udev/rules.d/70-click-widget.rules`, which matches only `8089:000c` and
+  gives the pad's hidraw nodes mode 0660 and the `uaccess` tag, so the user signed in at the
+  computer can open them. AppImage users install the same rule by hand (see the
+  [user guide](user-guide.md#linux)). Replug the pad after installing it.
+- **macOS asks for Input Monitoring.** Because the interface carries keyboard collections, macOS
+  treats opening it like reading a keyboard and asks the user to allow Click Widget under
+  **System Settings → Privacy & Security → Input Monitoring**.
+- The macOS and Linux builds are previews: the driver is built and unit-tested there, but the
+  measurements on this page come from Windows.
 
 ## Protocol (API v2)
 
@@ -50,7 +68,7 @@ Commands this firmware implements (`api_list`): `01 02 03 0D 0E 10 11 12 16 17 1
 | `0x00` | device info; `key_fn` (active layer) is writable | layer switching (write the whole struct with `key_fn` changed; a 12-byte write is refused "length too short") |
 | `0x01` | name / serial | display |
 | `0x02` | system info | read only (writes can change VID/PID: blocked) |
-| `0x0D` | save RAM to flash (magic `0x7296`) | widget "Save to device" only |
+| `0x0D` | save RAM to flash (magic `0x7296`) | Click Widget's **Save to pad** only |
 | `0x10` | key slot: 16-byte header + 8 bytes per layer | key mapping |
 | `0x11` | LED slot: 16-byte header + 8 bytes per layer | lights, including live trading lights |
 | `0x12` | colour tables | backup / restore |
@@ -63,7 +81,9 @@ lighting. Live lights are therefore RAM writes of LED slots (`0x11`), which neve
 `0x04`-`0x08`, `0x0E` (reboot / factory reset / bootloader), `0x1A` scripts, `0x1F` HID injection,
 `0x55`, `0x96`, and requests for `0xFF`. See `v2::tests::dangerous_commands_cannot_be_encoded`.
 
-## Factory configuration (backed up to `%APPDATA%\click-trading\backups\factory-original.clicker-backup.json`)
+## Factory configuration
+
+As shipped. Back up your own pad with `clicker backup` before you change anything.
 
 | Key (left to right) | Layer 0 | Layer 1 | Layers 2-4 |
 | --- | --- | --- | --- |
@@ -80,7 +100,8 @@ LEDs, layer 0: static `#404040`, lit while the key is held. Layers 1-4: off.
 - **LED-slot write + read-back: about 4 ms.** Three live LED updates fit well inside one frame.
 - **Broadcasts arrive**: the pad sends uptime (type `0xC0`) and CPU load (type `0x04`) once a second
   after it has received any request. It sends no broadcast for host-initiated layer changes.
-- **HID enumeration takes about 2 s on this machine**, so long-lived processes open the pad once.
+- **HID enumeration takes about 2 s on the Windows test machine**, so long-lived processes open the
+  pad once.
 - Replies are matched by a **per-session echo byte** (`0x80`-`0xFE`) and the handle is drained on
   open, so a reply meant for another program or an earlier session is never taken as ours.
 - Write and read back is consistent within a process and across processes.
@@ -111,17 +132,19 @@ lights on/off, mode `0x3F`) can still be put on a key.
 ## How the apps use the pad
 
 - **Normal mode** (Click Trading not connected): layer 0 holds the user's mapping, edited in Click
-  Widget. "Save to device" is the only flash write, and is explicit.
+  Widget. **Save to pad** is the only flash write, and is explicit.
 - **Trading mode** (Click Trading connected and has claimed the keys): the widget switches to
   **layer 4**, whose keys are mapped to *nothing*, so presses type nothing into any application.
   Presses are read from the vendor channel (`0x1E` polling plus key broadcasts) and forwarded to
-  Click Trading over the local pipe. Lights are written into layer-4 LED slots in RAM.
-- **Release**, any of: Click Trading says so, its pipe connection drops (closed or crashed), the
+  Click Trading over the local channel (the named pipe on Windows, a per-user Unix socket on macOS
+  and Linux). Lights are written into layer-4 LED slots in RAM.
+- **Release**, any of: Click Trading says so, its connection drops (closed or crashed), the
   widget starts, or the pad is replugged. The widget switches back to layer 0 straight away.
   Replug also clears every RAM change by itself.
 
 ## Note on testing from automation
 
-In the environment used to build this, every shell command was executed twice (a hidden first run
-reached the device; its output and file writes were discarded). Device commands here are written to
-be idempotent for that reason; a `bump`-style counter test shows the effect if it recurs.
+Some antivirus products run a newly built executable twice: a hidden, sandboxed first run that
+reaches the device but whose output and file writes are discarded, then the real one. This was
+observed while building the apps, so device commands are written to be idempotent; a `bump`-style
+counter test shows the effect if it recurs.

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Archive, ChevronDown, Keyboard, Layers, Lock, LockOpen, Pin, PinOff, Power, RefreshCw, RotateCcw, Save, Settings as Gear, Sun, X } from 'lucide-react';
-import { Button, Field, KeyRow, Keycap, Pill, Segmented, cx } from '@click/ui';
+import { Button, Field, KeyRow, Keycap, Pill, Segmented, cx, os, osWords, type Os } from '@click/ui';
 import { ActionPicker } from './ActionPicker';
 import { api, effectOf, hex, ledLook, rgb, speedOf, withEffect, type Effect, type LedAction, type PanelPrefs, type WidgetState } from './api';
+import { FRIENDLY, displayDescribe, shortLabel } from './shortcuts';
 import s from './App.module.css';
 
 type Tab = 'keys' | 'combos' | 'profiles' | 'settings';
@@ -90,7 +91,7 @@ export function App() {
             className={cx(s.iconBtn, pinned && s.iconBtnOn)}
             onClick={() => void api.setPinned(!pinned).then(setPanel)}
             aria-pressed={pinned}
-            title={pinned ? 'Unpin: back to a tray pop-up' : 'Pin here: stays on screen where you put it (drag the header to move)'}
+            title={pinned ? `Unpin: back to a ${osWords.tray} pop-up` : 'Pin here: stays on screen where you put it (drag the header to move)'}
           >
             {pinned ? <Pin size={15} /> : <PinOff size={15} />}
           </button>
@@ -231,36 +232,6 @@ function StatusPill({ st }: { st: WidgetState | null }) {
 
 type Run = (f: () => Promise<unknown>, ok?: string) => Promise<void>;
 
-const FRIENDLY: Record<string, string> = {
-  'Ctrl+C': 'Copy',
-  'Ctrl+V': 'Paste',
-  'Ctrl+X': 'Cut',
-  'Ctrl+Z': 'Undo',
-  'Ctrl+Y': 'Redo',
-  'Ctrl+S': 'Save',
-  'Ctrl+A': 'Select all',
-  'Ctrl+Shift+Esc': 'Task Mgr',
-  'Win+L': 'Lock',
-  'Win+Shift+S': 'Snip',
-  'Win+V': 'Clipboard',
-  'Win+D': 'Desktop',
-  'Win+E': 'Explorer',
-  'Win+R': 'Run',
-};
-
-function shortLabel(d: string) {
-  if (d === 'nothing') return '—';
-  if (FRIENDLY[d]) return FRIENDLY[d];
-  if (d.startsWith('media: ')) return d.slice(7);
-  // Pad-only actions from other tools have long technical names; keep the key readable.
-  if (d.startsWith('mouse ')) return 'Mouse';
-  if (d.startsWith('tap ')) return 'Tap / hold';
-  if (d.startsWith('FN layer ')) return `FN ${d.slice(9)}`;
-  if (d.startsWith('switch to layer ')) return `Layer ${d.slice(16)}`;
-  if (d.startsWith('mode 0x')) return 'Custom';
-  return d.replace('Ctrl+', 'Ctrl ').replace('Shift+', 'Shift ').replace('Alt+', 'Alt ').replace('Win+', 'Win ');
-}
-
 function KeysTab({ st, sel, setSel, locked, run }: { st: WidgetState; sel: number; setSel: (n: number) => void; locked: boolean; run: Run }) {
   const key = st.keys[sel];
   const led = st.leds[sel];
@@ -279,13 +250,14 @@ function KeysTab({ st, sel, setSel, locked, run }: { st: WidgetState; sel: numbe
           // Locked: the pad is dark, and so are the keys drawn here.
           const look =
             l && !st.locked ? ledLook({ ...l.action, color: l.shown }, st.pressed[i] ?? false) : { color: '#000000', pattern: 'off' as const };
-          const label = k ? (k.pc_describe ?? shortLabel(k.describe)) : '—';
+          // Descriptions arrive canonical ("Win+L"); keycaps show them in this OS's words.
+          const label = k ? (k.pc_describe === null ? shortLabel(k.describe) : displayDescribe(k.pc_describe)) : '—';
           return (
             <Keycap
               key={i}
               label={label}
-              title={k ? `K${i + 1}: ${k.pc_describe ?? k.describe}` : undefined}
-              caption={k?.pc_action ? `K${i + 1} · PC` : k && FRIENDLY[k.describe] ? k.describe : `K${i + 1}`}
+              title={k ? `K${i + 1}: ${displayDescribe(k.pc_describe ?? k.describe)}` : undefined}
+              caption={k?.pc_action ? `K${i + 1} · PC` : k && FRIENDLY[k.describe] ? displayDescribe(k.describe) : `K${i + 1}`}
               color={look.color}
               pattern={look.pattern}
               pressed={st.pressed[i]}
@@ -314,7 +286,7 @@ function KeysTab({ st, sel, setSel, locked, run }: { st: WidgetState; sel: numbe
               elsewhere={key.describe}
               warning={
                 st.widget_mode && !key.pc_action && !key.widget_can_do
-                  ? `While Click Widget handles the keys (PC actions or combos are set), this key's own action (${key.describe}) can't run. Give it a shortcut, media or pad action.`
+                  ? `While Click Widget handles the keys (PC actions or combos are set), this key's own action (${displayDescribe(key.describe)}) can't run. Give it a shortcut, media or pad action.`
                   : undefined
               }
               locked={locked}
@@ -471,8 +443,8 @@ function CombosTab({ st, locked, run }: { st: WidgetState; locked: boolean; run:
                 ))}
               </span>
               <span className={s.comboName}>{keys.map((k) => `K${k + 1}`).join(' + ')}</span>
-              <span className={cx(s.comboWhat, !c && s.muted)} title={c?.describe}>
-                {c ? c.describe : 'Not set'}
+              <span className={cx(s.comboWhat, !c && s.muted)} title={c ? displayDescribe(c.describe) : undefined}>
+                {c ? displayDescribe(c.describe) : 'Not set'}
               </span>
               <ChevronDown size={14} className={cx(s.chev, isOpen && s.chevUp)} />
             </button>
@@ -562,6 +534,13 @@ function ProfilesTab({ st, locked, run }: { st: WidgetState; locked: boolean; ru
   );
 }
 
+/** Where Click Widget is while its panel is closed. Linux trays open a menu, not the panel. */
+const ONLY_IN_TRAY: Record<Os, string> = {
+  windows: 'Click Widget only appears in the tray.',
+  macos: 'Click Widget only appears in the menu bar.',
+  linux: 'Click Widget only appears in the tray; open the panel from its menu.',
+};
+
 function SettingsTab({ st, run }: { st: WidgetState; run: Run }) {
   const [autostart, setAutostart] = useState<boolean | null>(null);
   useEffect(() => void api.getAutostart().then(setAutostart), []);
@@ -572,13 +551,13 @@ function SettingsTab({ st, run }: { st: WidgetState; run: Run }) {
       <section className={s.section}>
         <Toggle
           label="Open when the clicker is plugged in"
-          hint="Brings Click Widget back whenever you connect the clicker, even after you quit it, and at sign-in if the clicker is already connected. A small helper with no window starts when you sign in and waits for the clicker."
+          hint={`Brings Click Widget back whenever you connect the clicker, even after you quit it, and at ${osWords.signInNoun} if the clicker is already connected. A small helper with no window starts when you ${osWords.signIn} and waits for the clicker.`}
           on={st.settings.open_on_plug}
           onChange={(on) => void set({ open_on_plug: on })}
         />
         <Toggle
-          label="Start when you sign in"
-          hint="Starts Click Widget at sign-in even without the clicker, so your key mapping, PC actions and the trading hand-off are ready."
+          label={`Start when you ${osWords.signIn}`}
+          hint={`Starts Click Widget at ${osWords.signInNoun} even without the clicker, so your key mapping, PC actions and the trading hand-off are ready.`}
           on={!!autostart}
           onChange={(on) => void run(async () => setAutostart(await api.setAutostart(on)))}
         />
@@ -590,7 +569,7 @@ function SettingsTab({ st, run }: { st: WidgetState; run: Run }) {
         />
         <Toggle
           label="Pop up when the clicker is plugged in"
-          hint="Shows this panel when the clicker connects. Off: Click Widget only appears in the tray."
+          hint={`Shows this panel when the clicker connects. Off: ${ONLY_IN_TRAY[os]}`}
           on={st.settings.show_on_plug}
           onChange={(on) => void set({ show_on_plug: on })}
         />
@@ -650,7 +629,8 @@ function SettingsTab({ st, run }: { st: WidgetState; run: Run }) {
         </p>
       )}
       <p className={s.muted} style={{ textAlign: 'center' }}>
-        <Gear size={11} /> Settings live in %APPDATA%\click-trading
+        <Gear size={11} />
+        {` Settings live in ${osWords.dataFolder}`}
       </p>
     </>
   );

@@ -256,7 +256,7 @@ impl Reply {
     }
 }
 
-/// Decode a 64-byte report. hidapi on Windows returns the report ID as byte 0.
+/// Decode a 64-byte report, report ID in byte 0 (as hidapi returns it on every OS).
 pub fn decode(buf: &[u8]) -> Result<Reply, CodecError> {
     if buf.len() != REPORT_LEN {
         return Err(CodecError::BadLength(buf.len()));

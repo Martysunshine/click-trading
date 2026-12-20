@@ -21,9 +21,20 @@ tokio = { workspace = true }
 chrono = { workspace = true }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
 chrono-tz = "0.10"
-keyring = { version = "3", features = ["windows-native"] }
 serde_yaml = "0.9"
 dirs = "6"
+
+# The Alpaca keys go into each OS's persistent credential store. Without a backend feature
+# keyring silently falls back to an in-memory store that forgets the keys at exit.
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+# Linux: the desktop's Secret Service over D-Bus, with an encrypted session.
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
 rust_decimal_macros = "1"

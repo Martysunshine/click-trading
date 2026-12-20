@@ -1,0 +1,20 @@
+{
+  "bundle": {
+    "targets": ["deb", "rpm", "appimage"],
+    "linux": {
+      "deb": {
+        "section": "misc",
+        "depends": ["libdbus-1-3", "libssl3 | libssl3t64"],
+        "files": {
+          "/usr/share/doc/click-trading/copyright": "../../../LICENSE.md"
+        }
+      },
+      "rpm": {
+        "depends": ["libdbus-1.so.3()(64bit)", "libssl.so.3()(64bit)", "libcrypto.so.3()(64bit)"],
+        "files": {
+          "/usr/share/licenses/click-trading/LICENSE.md": "../../../LICENSE.md"
+        }
+      }
+    }
+  }
+}

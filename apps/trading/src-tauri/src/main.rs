@@ -5,6 +5,8 @@
 
 mod actions;
 mod desk;
+#[cfg(unix)]
+mod host;
 mod keys;
 mod lights;
 mod pad;
@@ -183,6 +185,8 @@ fn open_folder(path: String) -> Result<(), String> {
         .arg(p)
         .spawn()
         .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    host::open_folder(p)?;
     Ok(())
 }
 

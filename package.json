@@ -9,7 +9,12 @@
     "build:trading": "pnpm --filter @click/trading tauri build",
     "build:widget": "pnpm --filter @click/widget tauri build",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test && cargo test --workspace"
+    "test": "pnpm -r test && cargo test --workspace",
+    "release:version": "node scripts/release.mjs version",
+    "release:windows": "node scripts/release.mjs build windows",
+    "release:linux": "node scripts/release.mjs build linux",
+    "release:macos": "node scripts/release.mjs build macos",
+    "release:checksums": "node scripts/release.mjs checksums"
   },
   "engines": {
     "node": ">=22.13.0"

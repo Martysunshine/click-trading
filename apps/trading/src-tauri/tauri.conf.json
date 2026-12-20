@@ -30,12 +30,19 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
-    "windows": {
-      "nsis": {
-        "installMode": "currentUser"
-      }
-    }
+    "publisher": "Red Orca",
+    "copyright": "© 2026 Red Orca",
+    "license": "LicenseRef-RedOrca-Noncommercial-1.0.0",
+    "homepage": "https://github.com/Martysunshine/click-trading",
+    "category": "Finance",
+    "shortDescription": "Fast manual paper trading on a three-key USB macro pad",
+    "longDescription": "Click Trading is a fast manual paper-trading desk. A three-key USB macro pad (the SayoDevice 1x3P) becomes one-press order entry: arm, buy, sell and flatten, with live P&L and status lights on the pad. It starts in a built-in market simulator that needs no account and can connect to an Alpaca paper-trading account. On-screen keys and keyboard shortcuts work without the pad.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
   }
 }

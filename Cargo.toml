@@ -4,7 +4,7 @@ members = [
     "crates/clicker",
     "crates/broker",
     "crates/journal",
-    "tools/clicker-cli",
+    "crates/clicker-cli",
     "apps/widget/src-tauri",
     "apps/trading/src-tauri",
 ]

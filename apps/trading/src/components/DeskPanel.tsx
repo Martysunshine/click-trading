@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { GripHorizontal, Lock, RotateCcw, ShieldAlert, Unlock, X } from 'lucide-react';
-import { Button, Chip, Keycap, KeyRow, Odometer, Segmented, cx, price, qty, sign, usd } from '@click/ui';
+import { Button, Chip, Keycap, KeyRow, Odometer, Segmented, cx, osWords, price, qty, sign, usd } from '@click/ui';
 import { ACTION_LABEL, actionColor, api, hex, screenLights, type Action, type DeskView, type LightFrame, type SizeMode } from '../api';
 
 const OFF = { r: 0, g: 0, b: 0 };
 import s from './DeskPanel.module.css';
+
+/** The shortcut key: Alt, or Option on a Mac. */
+const ALT = osWords.modifiers.Alt;
 
 type Run = (f: () => Promise<unknown>, ok?: string) => Promise<void>;
 
@@ -254,7 +257,7 @@ function Keys({ d, run }: { d: DeskView; run: Run }) {
         </AnimatePresence>
       </div>
       <p className={s.hint}>
-        <kbd>Alt</kbd>+<kbd>B</kbd> buy · <kbd>Alt</kbd>+<kbd>S</kbd> sell · <kbd>Alt</kbd>+<kbd>F</kbd> flat · <kbd>Esc</kbd> safe
+        <kbd>{ALT}</kbd>+<kbd>B</kbd> buy · <kbd>{ALT}</kbd>+<kbd>S</kbd> sell · <kbd>{ALT}</kbd>+<kbd>F</kbd> flat · <kbd>Esc</kbd> safe
         {d.pad.locked ? ' · pad locked (press all three keys twice)' : d.pad.claimed ? ' · pad live' : ''}
       </p>
     </section>
@@ -355,7 +358,7 @@ function SizePicker({ d, run }: { d: DeskView; run: Run }) {
       </header>
       <div className={s.presets}>
         {presets.map((p, i) => (
-          <Chip key={p} active={size.value === p} onClick={() => void set(size.mode, p)} title={`Alt+${i + 1}`}>
+          <Chip key={p} active={size.value === p} onClick={() => void set(size.mode, p)} title={`${ALT}+${i + 1}`}>
             {size.mode === 'notional' ? `$${Number(p).toLocaleString('en-US')}` : p}
           </Chip>
         ))}

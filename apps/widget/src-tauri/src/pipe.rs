@@ -1,4 +1,6 @@
-//! Named-pipe server for Click Trading (`\\.\pipe\click-widget`), one JSON message per line.
+//! Local server for Click Trading, one JSON message per line: the named pipe
+//! `\\.\pipe\click-widget` on Windows, a Unix socket only this user can reach on macOS and Linux
+//! ([`ipc::socket_path`]).
 //!
 //! One client at a time. Whatever ends the connection (Release, clean exit, crash, a malformed
 //! message), the worker is told the trading app is gone and restores the user's key mapping.
@@ -44,25 +46,69 @@ pub async fn serve(
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 pub async fn serve(
     jobs: Sender<Job>,
     events: tokio::sync::broadcast::Sender<ToTrading>,
     summary: SummaryFn,
 ) {
-    use tokio::net::UnixListener;
-    let path = std::env::temp_dir().join(format!("{}.sock", ipc::PIPE_NAME));
-    let _ = std::fs::remove_file(&path);
-    let Ok(listener) = UnixListener::bind(&path) else {
-        return;
+    use std::time::Duration;
+    let path = ipc::socket_path();
+    let listener = loop {
+        match listen(&path).await {
+            Ok(l) => break l,
+            Err(e) => {
+                eprintln!("click-widget: cannot listen on {}: {e}", path.display());
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
     };
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            continue;
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                eprintln!("click-widget: cannot accept on {}: {e}", path.display());
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
         };
+        // Only this user's programs may drive the pad.
+        if !stream
+            .peer_cred()
+            .is_ok_and(|c| ipc::is_current_user(c.uid()))
+        {
+            eprintln!("click-widget: refused a connection from another user");
+            continue;
+        }
         handle(stream, &jobs, &events, &summary).await;
         let _ = jobs.send(Job::new(Cmd::TradingConnected(false)));
     }
+}
+
+/// Listen at `path`, reachable by this user only. A socket file left by a widget that crashed is
+/// replaced; one that still answers belongs to a widget that is running, and is left alone.
+#[cfg(unix)]
+async fn listen(path: &std::path::Path) -> std::io::Result<tokio::net::UnixListener> {
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::fs::PermissionsExt;
+    let probe = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        tokio::net::UnixStream::connect(path),
+    )
+    .await;
+    if !matches!(probe, Ok(Err(_))) {
+        return Err(Error::new(
+            ErrorKind::AddrInUse,
+            "another Click Widget is already listening",
+        ));
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let listener = tokio::net::UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
 }
 
 async fn handle<S>(
@@ -139,4 +185,38 @@ async fn handle<S>(
         }
     }
     let _ = w.shutdown().await;
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_socket_is_private_and_only_a_stale_one_is_replaced() {
+        let dir = std::env::temp_dir().join(format!("click-widget-pipe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("click-widget.sock");
+
+        // A socket file left behind by a widget that crashed: nobody listens on it.
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        let listener = listen(&path).await.unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        // A client of this user is recognised as such.
+        let client = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let (server_side, _) = listener.accept().await.unwrap();
+        assert!(ipc::is_current_user(client.peer_cred().unwrap().uid()));
+        assert!(ipc::is_current_user(server_side.peer_cred().unwrap().uid()));
+
+        // A second widget leaves the live socket alone.
+        let err = listen(&path).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+        assert!(path.exists());
+
+        drop((client, server_side, listener));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
