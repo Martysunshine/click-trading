@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Archive, ChevronDown, Keyboard, Layers, Pin, PinOff, Power, RefreshCw, RotateCcw, Save, Settings as Gear, Sun, X } from 'lucide-react';
+import { Archive, ChevronDown, Keyboard, Layers, Lock, LockOpen, Pin, PinOff, Power, RefreshCw, RotateCcw, Save, Settings as Gear, Sun, X } from 'lucide-react';
 import { Button, Field, KeyRow, Keycap, Pill, Segmented, cx } from '@click/ui';
 import { ActionPicker } from './ActionPicker';
 import { api, effectOf, hex, ledLook, rgb, speedOf, withEffect, type Effect, type LedAction, type PanelPrefs, type WidgetState } from './api';
@@ -50,7 +50,9 @@ export function App() {
   }, []);
 
   const claimed = st?.claimed ?? null;
-  const locked = !st?.connected || !!claimed;
+  const padLocked = !!st?.connected && !!st?.locked;
+  // Editing is off while there is no pad, Click Trading has the keys, or the pad is locked.
+  const locked = !st?.connected || !!claimed || padLocked;
   const pinned = !!panel?.pinned;
   const error = st?.error && st.error !== hiddenError ? st.error : null;
   useEffect(() => {
@@ -73,6 +75,17 @@ export function App() {
         </div>
         <div className={s.headRight}>
           <StatusPill st={st} />
+          {st?.connected && (
+            <button
+              className={cx(s.iconBtn, padLocked && s.iconBtnLocked)}
+              onClick={() => void run(() => api.setLocked(!padLocked))}
+              aria-pressed={padLocked}
+              aria-label={padLocked ? 'Unlock the clicker' : 'Lock the clicker'}
+              title={padLocked ? 'Unlock the clicker' : 'Lock the clicker: keys and lights off. Or press all three keys together twice.'}
+            >
+              {padLocked ? <Lock size={15} /> : <LockOpen size={15} />}
+            </button>
+          )}
           <button
             className={cx(s.iconBtn, pinned && s.iconBtnOn)}
             onClick={() => void api.setPinned(!pinned).then(setPanel)}
@@ -125,11 +138,24 @@ export function App() {
           </motion.div>
         )}
 
-        {st?.widget_mode && !claimed && (
+        {padLocked && (
+          <motion.div className={s.lockedNote} initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }}>
+            <Lock size={16} />
+            <div>
+              <b>The clicker is locked</b>
+              <span>Its keys do nothing and its lights are off. Press all three keys together twice to unlock it.</span>
+            </div>
+            <Button size="sm" variant="secondary" onClick={() => void run(() => api.setLocked(false))}>
+              Unlock
+            </Button>
+          </motion.div>
+        )}
+
+        {st?.widget_mode && !claimed && !padLocked && (
           <div className={s.modeNote}>
             <i className={s.pcDot} />
             <span>
-              Click Widget is running the keys (PC actions or combos are set). On other computers the pad does its saved actions.
+              Click Widget is reading the keys (quick lock, PC actions or combos). On other computers the pad does its saved actions.
             </span>
           </div>
         )}
@@ -198,6 +224,7 @@ export function App() {
 
 function StatusPill({ st }: { st: WidgetState | null }) {
   if (!st?.connected) return <Pill tone="idle">No pad</Pill>;
+  if (st.locked) return <Pill tone="idle">Locked</Pill>;
   if (st.claimed) return <Pill tone="accent" live>Trading</Pill>;
   return <Pill tone="good">Ready</Pill>;
 }
@@ -249,7 +276,9 @@ function KeysTab({ st, sel, setSel, locked, run }: { st: WidgetState; sel: numbe
             const c = tl?.colors[i];
             return <Keycap key={i} label={st.claimed[i]} caption={`K${i + 1}`} color={c ? hex(c) : '#000000'} pattern={tl?.pattern ?? 'off'} pressed={st.pressed[i]} />;
           }
-          const look = l ? ledLook({ ...l.action, color: l.shown }, st.pressed[i] ?? false) : { color: '#000000', pattern: 'off' as const };
+          // Locked: the pad is dark, and so are the keys drawn here.
+          const look =
+            l && !st.locked ? ledLook({ ...l.action, color: l.shown }, st.pressed[i] ?? false) : { color: '#000000', pattern: 'off' as const };
           const label = k ? (k.pc_describe ?? shortLabel(k.describe)) : '—';
           return (
             <Keycap
@@ -261,6 +290,7 @@ function KeysTab({ st, sel, setSel, locked, run }: { st: WidgetState; sel: numbe
               pattern={look.pattern}
               pressed={st.pressed[i]}
               selected={sel === i}
+              dimmed={st.locked}
               onClick={() => setSel(i)}
               disabled={!k}
             />
@@ -547,6 +577,12 @@ function SettingsTab({ st, run }: { st: WidgetState; run: Run }) {
           onChange={(on) => void run(async () => setAutostart(await api.setAutostart(on)))}
         />
         <Toggle
+          label="Quick lock"
+          hint="Press all three keys together twice: the clicker locks, its keys do nothing and its lights go off. Do it again to unlock. Click Widget reads every press so the gesture never types anything; actions only the pad can do (like screen brightness) still act."
+          on={st.settings.quick_lock}
+          onChange={(on) => void set({ quick_lock: on })}
+        />
+        <Toggle
           label="Pop up when the pad is plugged in"
           hint="Opens this panel whenever you connect the clicker while Click Widget is running."
           on={st.settings.show_on_plug}
@@ -590,7 +626,7 @@ function SettingsTab({ st, run }: { st: WidgetState; run: Run }) {
             <dt>Firmware</dt>
             <dd>{st.device.firmware}</dd>
             <dt>Layers</dt>
-            <dd>{st.device.layers} (4 is used for PC actions, 5 for Click Trading)</dd>
+            <dd>{st.device.layers} (3 is the quick lock, 4 Click Widget's, 5 Click Trading's)</dd>
             <dt>Serial</dt>
             <dd>{st.device.serial_tail}…</dd>
           </dl>

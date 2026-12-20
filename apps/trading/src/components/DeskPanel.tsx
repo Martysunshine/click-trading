@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { GripHorizontal, Lock, RotateCcw, ShieldAlert, Unlock, X } from 'lucide-react';
 import { Button, Chip, Keycap, KeyRow, Odometer, Segmented, cx, price, qty, sign, usd } from '@click/ui';
-import { ACTION_LABEL, actionColor, api, hex, screenLights, type Action, type DeskView, type SizeMode } from '../api';
+import { ACTION_LABEL, actionColor, api, hex, screenLights, type Action, type DeskView, type LightFrame, type SizeMode } from '../api';
+
+const OFF = { r: 0, g: 0, b: 0 };
 import s from './DeskPanel.module.css';
 
 type Run = (f: () => Promise<unknown>, ok?: string) => Promise<void>;
@@ -111,7 +113,12 @@ const ACTIONS: Action[] = ['buy', 'sell', 'flatten'];
 type Colors = [string | null, string | null, string | null];
 
 function Keys({ d, run }: { d: DeskView; run: Run }) {
-  const frame = d.pad.claimed && d.pad.lights ? d.pad.lights : screenLights(d);
+  // The on-screen keys show exactly what the pad shows: dark while it is locked.
+  const frame: LightFrame = d.pad.locked
+    ? { colors: [OFF, OFF, OFF], pattern: 'off' }
+    : d.pad.claimed && d.pad.lights
+      ? d.pad.lights
+      : screenLights(d);
   const q = Number(d.position?.qty ?? 0);
   const pl = d.position?.unrealized_pl;
   const km = d.settings.keymap;
@@ -248,7 +255,7 @@ function Keys({ d, run }: { d: DeskView; run: Run }) {
       </div>
       <p className={s.hint}>
         <kbd>Alt</kbd>+<kbd>B</kbd> buy · <kbd>Alt</kbd>+<kbd>S</kbd> sell · <kbd>Alt</kbd>+<kbd>F</kbd> flat · <kbd>Esc</kbd> safe
-        {d.pad.claimed ? ' · pad live' : ''}
+        {d.pad.locked ? ' · pad locked (press all three keys twice)' : d.pad.claimed ? ' · pad live' : ''}
       </p>
     </section>
   );

@@ -99,8 +99,9 @@ LEDs, layer 0: static `#404040`, lit while the key is held. Layers 1-4: off.
 | Layer (0-based) | Used for |
 | --- | --- |
 | 0 | Your mapping: what the pad does by itself, on any computer |
-| 1-2 | Untouched (factory: digits 1/2/3 on layer 1) |
-| 3 | Click Widget's PC actions and combos: keys silent, lights mirrored from layer 0 |
+| 1 | Untouched (factory: digits 1/2/3) |
+| 2 | Quick lock: keys silent, lights off |
+| 3 | Click Widget's layer (quick lock, PC actions, combos): keys Click Widget performs are silent, keys only the pad can do keep their action; lights mirrored from layer 0 |
 | 4 | Click Trading: keys silent, live trading lights |
 
 Brightness is applied by scaling each key's colour (the firmware's global brightness command

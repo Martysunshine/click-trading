@@ -6,6 +6,7 @@
 mod chords;
 mod config;
 mod hostactions;
+mod lockgesture;
 mod panel;
 mod pipe;
 mod worker;
@@ -122,6 +123,32 @@ async fn set_combo(
 #[tauri::command]
 async fn set_brightness(state: tauri::State<'_, AppState>, pct: u8) -> Result<Value, String> {
     call(state, Cmd::SetBrightness(pct)).await
+}
+
+/// Lock (keys and lights off) or unlock the pad, like the quick-lock gesture.
+#[tauri::command]
+async fn set_locked(state: tauri::State<'_, AppState>, on: bool) -> Result<Value, String> {
+    call(state, Cmd::SetLocked(on)).await
+}
+
+/// Tray menu: flip the lock without waiting for an answer.
+fn toggle_lock(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let locked = state
+        .last
+        .lock()
+        .ok()
+        .and_then(|s| s.as_ref().map(|s| s.locked))
+        .unwrap_or(false);
+    let sent = match state.jobs.lock() {
+        Ok(jobs) => jobs.send(Job::new(Cmd::SetLocked(!locked))).is_ok(),
+        Err(_) => false,
+    };
+    if !sent {
+        eprintln!("could not reach the device worker to toggle the lock");
+    }
 }
 
 /// Run an action now, to try it out.
@@ -419,6 +446,9 @@ fn toggle_panel(app: &AppHandle, rect: Option<Rect>) {
 }
 
 fn tray_tooltip(s: &WidgetState) -> String {
+    if s.connected && s.locked {
+        return "Click Widget: clicker locked (press all three keys twice to unlock)".into();
+    }
     match (s.connected, &s.claimed) {
         (false, _) => "Click Widget: pad not connected".into(),
         (true, Some(_)) => "Click Widget: Click Trading has the keys".into(),
@@ -505,6 +535,13 @@ fn main() {
                 app,
                 &[
                     &MenuItem::with_id(app, "open", "Open Click Widget", true, None::<&str>)?,
+                    &MenuItem::with_id(
+                        app,
+                        "lock",
+                        "Lock / unlock the clicker",
+                        true,
+                        None::<&str>,
+                    )?,
                     &PredefinedMenuItem::separator(app)?,
                     &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
                 ],
@@ -518,6 +555,7 @@ fn main() {
             }
             tray.on_menu_event(|app, ev| match ev.id.as_ref() {
                 "open" => show_panel(app, None),
+                "lock" => toggle_lock(app),
                 "quit" => {
                     shutdown(app);
                     app.exit(0);
@@ -600,6 +638,7 @@ fn main() {
             set_pc_action,
             set_combo,
             set_brightness,
+            set_locked,
             try_action,
             dev_catalog,
             save_device,

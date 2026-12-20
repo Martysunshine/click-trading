@@ -27,6 +27,8 @@ All in `apps/trading/src-tauri/src/actions.rs` (pure, unit-tested) and `desk.rs`
 | Crypto is never shorted; shorts need a shortable, easy-to-borrow stock and a shorting-enabled account | `actions::plan` |
 | No queued stock orders: refused when the market is fully closed; marketable limit with `extended_hours` in pre/post-market | `actions::plan` |
 | Minimum gap between presses; one order per symbol in flight; key auto-repeat ignored | `desk::act_inner`, `App.tsx` |
+| A pad press while another pad key is held is a gesture, never an order; an armed desk turns safe | `desk::on_pad`, `desk::another_key_held` |
+| Locking the clicker (quick lock) makes the desk safe | `desk::on_pad` |
 
 ## Orders
 
@@ -44,10 +46,16 @@ All in `apps/trading/src-tauri/src/actions.rs` (pure, unit-tested) and `desk.rs`
 - Trading mode switches the pad to a layer whose keys type nothing, so a press while trading can
   never land in another application. Any end of the Click Trading connection switches back.
   Replugging the pad resets it by itself.
+- Quick lock moves the pad to a layer whose keys type nothing and whose lights are off; while
+  locked no key reaches Click Trading. Unplugging the pad or restarting Click Widget unlocks it.
 
 ## Known limits
 
-- If Click Widget itself is killed while Click Trading has the keys, the pad stays on the silent
-  layer until the widget restarts or the pad is replugged.
+- If Click Widget itself is killed while Click Trading has the keys (or while it is reading the
+  keys for quick lock, combos or PC actions), the pad stays on that layer until the widget
+  restarts or the pad is replugged.
+- An armed desk acts on the first key of a three-key press before the other keys arrive, so the
+  quick-lock gesture should be done with the desk safe. The desk turns safe as soon as the second
+  key lands.
 - Holidays are not in the extended-hours check; Alpaca rejects orders on closed days.
 - Free Alpaca market data is IEX only (a fraction of US volume) and at most 30 streamed symbols.

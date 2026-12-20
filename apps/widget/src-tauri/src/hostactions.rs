@@ -367,10 +367,44 @@ pub fn from_key_action(k: &KeyAction) -> Option<PcAction> {
     }
 }
 
-/// Can Click Widget do this key's own pad action while it handles the keys? (Doing nothing
-/// counts as yes.) Mouse, tap/hold and layer actions it cannot; the panel warns about those.
+/// Can this PC reproduce the key's own pad action exactly (typing it, pressing the media key,
+/// changing the lights)? Those keys go silent on the pad while Click Widget handles the keys,
+/// and Click Widget performs them, so they can join combos and the quick-lock gesture.
+/// Doing nothing counts as yes.
+pub fn emulates(k: &KeyAction) -> bool {
+    if *k == KeyAction::none() {
+        return true;
+    }
+    match from_key_action(k) {
+        Some(PcAction::Keys { keys, .. }) => keys.iter().all(|&u| usage_to_vk(u).is_some()),
+        Some(PcAction::Media { code }) => media_fallback(code).is_some(),
+        Some(_) => true,
+        None => false,
+    }
+}
+
+/// Keys that switch the pad's layer. They cannot work while Click Widget handles the keys,
+/// because the pad must stay on Click Widget's layer.
+pub fn is_layer_key(k: &KeyAction) -> bool {
+    matches!(k.mode, KeyAction::MODE_FN | KeyAction::MODE_SW)
+}
+
+/// Does the key keep working while Click Widget handles the keys? Everything but layer keys:
+/// what this PC cannot reproduce (screen brightness, mouse buttons, tap/hold, ...) stays on
+/// the pad and the pad does it itself.
 pub fn widget_can_do(k: &KeyAction) -> bool {
-    *k == KeyAction::none() || from_key_action(k).is_some()
+    !is_layer_key(k)
+}
+
+/// What the key does on Click Widget's layer: nothing if Click Widget performs it (a PC
+/// action, or a pad action this PC can reproduce), otherwise the pad's own action, so the pad
+/// keeps doing what only the pad can do.
+pub fn widget_layer_action(own: &KeyAction, has_pc_action: bool) -> KeyAction {
+    if has_pc_action || emulates(own) || is_layer_key(own) {
+        KeyAction::none()
+    } else {
+        *own
+    }
 }
 
 /// The light effects the pad's "next light effect" control cycles through.
@@ -811,8 +845,48 @@ mod tests {
             mode: KeyAction::MODE_TAP_HOLD,
             ..mouse
         };
-        assert!(!widget_can_do(&mouse) && !widget_can_do(&tap_hold));
-        assert!(widget_can_do(&KeyAction::none()) && widget_can_do(&copy));
+        let layer_key = KeyAction {
+            mode: KeyAction::MODE_FN,
+            ..mouse
+        };
+        // This PC cannot reproduce them, but the pad still does them itself...
+        assert!(!emulates(&mouse) && !emulates(&tap_hold));
+        assert!(widget_can_do(&mouse) && widget_can_do(&tap_hold));
+        // ...except layer keys, which would move the pad off Click Widget's layer.
+        assert!(!widget_can_do(&layer_key));
+        assert!(widget_can_do(&KeyAction::none()) && emulates(&copy));
+    }
+
+    #[test]
+    fn only_what_this_pc_cannot_do_stays_on_the_pad() {
+        let copy = KeyAction::keyboard(keycodes::MOD_LCTRL, &[0x06]);
+        let volume_up = KeyAction::media(0x0A);
+        let screen_brighter = KeyAction::media(0x01); // no Windows key for it
+        let mouse = KeyAction {
+            mode: KeyAction::MODE_MOUSE,
+            reserved: [0; 3],
+            val: [1, 0, 0, 0],
+        };
+        // Click Widget performs these, so on its layer they are silent.
+        assert_eq!(widget_layer_action(&copy, false), KeyAction::none());
+        assert_eq!(widget_layer_action(&volume_up, false), KeyAction::none());
+        // The pad keeps doing these itself.
+        assert!(!emulates(&screen_brighter));
+        assert_eq!(
+            widget_layer_action(&screen_brighter, false),
+            screen_brighter
+        );
+        assert_eq!(widget_layer_action(&mouse, false), mouse);
+        // A PC action always wins, and layer keys never run on Click Widget's layer.
+        assert_eq!(
+            widget_layer_action(&screen_brighter, true),
+            KeyAction::none()
+        );
+        let layer_key = KeyAction {
+            mode: KeyAction::MODE_SW,
+            ..mouse
+        };
+        assert_eq!(widget_layer_action(&layer_key, false), KeyAction::none());
     }
 
     #[test]

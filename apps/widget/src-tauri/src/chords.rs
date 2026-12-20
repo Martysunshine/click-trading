@@ -14,7 +14,7 @@
 use std::time::{Duration, Instant};
 
 /// Keys pressed within this window count as pressed together.
-pub const CHORD_WINDOW: Duration = Duration::from_millis(70);
+pub const CHORD_WINDOW: Duration = Duration::from_millis(100);
 /// A key held on its own starts repeating after this long...
 pub const REPEAT_DELAY: Duration = Duration::from_millis(450);
 /// ...and then repeats this often.
@@ -150,7 +150,7 @@ mod tests {
     fn a_key_inside_a_combo_waits_for_its_partner() {
         // Held past the window: fires alone when the window closes.
         let got = play(&[K1 | K2], &[(0, K1), (200, 0)]);
-        assert_eq!(got, vec![(70, Press::Down(K1))]);
+        assert_eq!(got, vec![(100, Press::Down(K1))]);
         // A quick tap fires on release, without waiting out the window.
         let got = play(&[K1 | K2], &[(0, K1), (30, 0), (100, 0)]);
         assert_eq!(got, vec![(30, Press::Down(K1))]);
@@ -191,7 +191,7 @@ mod tests {
     fn a_held_key_cannot_join_a_later_combo() {
         // K2 already fired and is held; K1 then fires on its own, immediately.
         let got = play(&[K1 | K2], &[(0, K2), (200, K1 | K2), (300, 0)]);
-        assert_eq!(got[0], (70, Press::Down(K2)));
+        assert_eq!(got[0], (100, Press::Down(K2)));
         assert_eq!(got[1], (200, Press::Down(K1)));
     }
 
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(got, vec![(45, Press::Down(all))]);
         // No third key: the pair fires when the window closes.
         let got = play(&[K1 | K2, all], &[(0, K1), (20, K1 | K2), (150, 0)]);
-        assert_eq!(got, vec![(70, Press::Down(K1 | K2))]);
+        assert_eq!(got, vec![(100, Press::Down(K1 | K2))]);
         // Without a three-key combo the pair fires at once, and the third key is its own press.
         let got = play(&[K1 | K2], &[(0, K1), (20, K1 | K2), (45, all), (150, 0)]);
         assert_eq!(downs(&got), vec![K1 | K2, K3]);

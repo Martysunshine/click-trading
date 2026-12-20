@@ -146,6 +146,8 @@ pub struct PadView {
     pub claimed: bool,
     pub pressed: [bool; 3],
     pub lights: Option<LightFrame>,
+    /// The clicker is locked with the quick-lock gesture: its keys do nothing, lights are off.
+    pub locked: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -297,6 +299,7 @@ impl Desk {
                 claimed: false,
                 pressed: [false; 3],
                 lights: None,
+                locked: false,
             },
             focused: true,
             last_refresh: None,
@@ -1147,6 +1150,7 @@ impl Desk {
                     claimed: false,
                     pressed: [false; 3],
                     lights: None,
+                    locked: false,
                 };
             }
             PadIn::Device(dev) => {
@@ -1169,10 +1173,16 @@ impl Desk {
                 }
             }
             PadIn::Key { key, pressed } => {
+                let others_held = another_key_held(&self.pad.pressed, key);
                 if let Some(p) = self.pad.pressed.get_mut(key as usize) {
                     *p = pressed;
                 }
-                if pressed {
+                if pressed && others_held {
+                    // Several keys at once is a gesture (the quick lock), never a trade.
+                    if self.armed {
+                        self.disarm("Several clicker keys were pressed at once");
+                    }
+                } else if pressed {
                     if let Some(&action) = self.settings.keymap.get(key as usize) {
                         match self.act(action, "pad") {
                             Ok(msg) => self.flash("sent", msg),
@@ -1182,6 +1192,19 @@ impl Desk {
                             }
                         }
                     }
+                }
+            }
+            PadIn::Locked(locked) => {
+                self.pad.locked = locked;
+                self.pad.pressed = [false; 3];
+                if locked {
+                    self.disarm("The clicker was locked");
+                    self.flash(
+                        "info",
+                        "Clicker locked. Press all three keys together twice to unlock it.",
+                    );
+                } else {
+                    self.flash("info", "Clicker unlocked.");
                 }
             }
             PadIn::Error(e) => self.flash("warn", format!("Pad: {e}")),
@@ -1725,5 +1748,30 @@ fn status_str(s: OrderStatus) -> &'static str {
         OrderStatus::PendingCancel => "pending_cancel",
         OrderStatus::Replaced => "replaced",
         OrderStatus::Other => "other",
+    }
+}
+
+/// Is a key other than `key` held right now? A pad press while another key is held is a
+/// gesture (all three keys together is the quick lock), never a trade.
+fn another_key_held(pressed: &[bool; 3], key: u8) -> bool {
+    pressed
+        .iter()
+        .enumerate()
+        .any(|(i, &p)| p && i != key as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::another_key_held;
+
+    #[test]
+    fn a_press_with_another_key_held_is_a_gesture_not_a_trade() {
+        // One key at a time trades.
+        assert!(!another_key_held(&[false, false, false], 0));
+        // The key's own earlier state does not count (a repeat of the same key).
+        assert!(!another_key_held(&[true, false, false], 0));
+        // Any other key held: the press is part of a gesture.
+        assert!(another_key_held(&[true, false, false], 1));
+        assert!(another_key_held(&[false, true, true], 0));
     }
 }

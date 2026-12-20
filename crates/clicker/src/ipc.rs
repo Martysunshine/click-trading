@@ -59,6 +59,12 @@ pub enum ToTrading {
         key: u8,
         pressed: bool,
     },
+    /// The pad was locked (keys and lights off) or unlocked with the quick-lock gesture or from
+    /// the widget. While locked no [`ToTrading::Key`] arrives and lights are not shown. Older
+    /// trading apps ignore this message.
+    Locked {
+        locked: bool,
+    },
     Error {
         message: String,
     },
@@ -141,6 +147,10 @@ mod tests {
             to_line(&k),
             "{\"type\":\"key\",\"key\":2,\"pressed\":true}\n"
         );
+
+        let l = ToTrading::Locked { locked: true };
+        assert_eq!(to_line(&l), "{\"type\":\"locked\",\"locked\":true}\n");
+        assert_eq!(from_line::<ToTrading>(&to_line(&l)).unwrap(), l);
     }
 
     #[test]

@@ -35,6 +35,8 @@ export interface Settings {
   trading_brightness: number;
   theme: string;
   show_on_plug: boolean;
+  /** Press all three keys together twice to lock or unlock the pad. */
+  quick_lock: boolean;
 }
 
 /** Actions Click Widget performs on this PC (apps/widget/src-tauri/src/hostactions.rs). */
@@ -89,6 +91,8 @@ export interface WidgetState {
   profiles: string[];
   backups: { file: string; path: string; modified: string }[];
   error: string | null;
+  /** The pad is locked: keys do nothing, lights are off. */
+  locked: boolean;
 }
 
 export const api = {
@@ -98,6 +102,7 @@ export const api = {
   setPcAction: (key: number, action: PcAction | null) => invoke('set_pc_action', { key, action }),
   setCombo: (keys: number[], action: PcAction | null) => invoke('set_combo', { keys, action }),
   setBrightness: (pct: number) => invoke('set_brightness', { pct }),
+  setLocked: (on: boolean) => invoke('set_locked', { on }),
   tryAction: (action: PcAction) => invoke('try_action', { action }),
   devCatalog: () => invoke<DevPreset[]>('dev_catalog'),
   getPanel: () => invoke<PanelPrefs>('get_panel'),

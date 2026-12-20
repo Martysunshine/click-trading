@@ -17,7 +17,12 @@ pub enum PadIn {
     Device(Option<DeviceSummary>),
     Claimed,
     Released(String),
-    Key { key: u8, pressed: bool },
+    Key {
+        key: u8,
+        pressed: bool,
+    },
+    /// The clicker was locked (keys and lights off) or unlocked.
+    Locked(bool),
     Error(String),
 }
 
@@ -122,6 +127,7 @@ where
                     ToTrading::Claimed => PadIn::Claimed,
                     ToTrading::Released { reason } => PadIn::Released(reason),
                     ToTrading::Key { key, pressed } => PadIn::Key { key, pressed },
+                    ToTrading::Locked { locked } => PadIn::Locked(locked),
                     ToTrading::Error { message } => PadIn::Error(message),
                     ToTrading::Pong => continue,
                 };

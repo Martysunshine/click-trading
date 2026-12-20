@@ -15,7 +15,7 @@ export function TopBar({ d, onSettings }: { d: DeskView; onSettings: () => void 
       <div className={s.brand}>
         <span className={s.logo} aria-hidden>
           {[0, 1, 2].map((i) => (
-            <i key={i} style={{ '--c': lights && d.pad.claimed ? hex(lights.colors[i]!) : 'var(--ink-3)' } as React.CSSProperties} />
+            <i key={i} style={{ '--c': lights && d.pad.claimed && !d.pad.locked ? hex(lights.colors[i]!) : 'var(--ink-3)' } as React.CSSProperties} />
           ))}
         </span>
         <h1>Click Trading</h1>
@@ -65,10 +65,16 @@ export function TopBar({ d, onSettings }: { d: DeskView; onSettings: () => void 
 
 function PadChip({ d }: { d: DeskView }) {
   const { pad } = d;
-  const text = !pad.widget ? 'Widget off' : !pad.device ? 'No pad' : pad.claimed ? 'Pad live' : 'Pad idle';
-  const tone = pad.claimed ? 'good' : pad.widget && pad.device ? 'warn' : 'idle';
+  const locked = pad.widget && !!pad.device && pad.locked;
+  const text = !pad.widget ? 'Widget off' : !pad.device ? 'No pad' : locked ? 'Pad locked' : pad.claimed ? 'Pad live' : 'Pad idle';
+  const tone = locked ? 'idle' : pad.claimed ? 'good' : pad.widget && pad.device ? 'warn' : 'idle';
+  const title = locked
+    ? 'The clicker is locked: its keys do nothing. Press all three keys together twice to unlock it.'
+    : pad.device
+      ? `${pad.device.name} · firmware ${pad.device.firmware}`
+      : 'Start Click Widget and plug in the clicker';
   return (
-    <span className={s.padChip} title={pad.device ? `${pad.device.name} · firmware ${pad.device.firmware}` : 'Start Click Widget and plug in the clicker'}>
+    <span className={s.padChip} title={title}>
       <Pill tone={tone}>{text}</Pill>
     </span>
   );

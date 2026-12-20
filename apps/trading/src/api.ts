@@ -188,6 +188,8 @@ export interface DeskView {
     claimed: boolean;
     pressed: [boolean, boolean, boolean];
     lights: LightFrame | null;
+    /** Locked with the quick-lock gesture: the pad's keys do nothing and its lights are off. */
+    locked: boolean;
   };
   error: string | null;
 }

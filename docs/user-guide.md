@@ -24,8 +24,26 @@ Click Widget lives in the system tray (the three-key icon). Click the icon to op
 - **Profiles** keep named sets on this PC (keys, lights, brightness, PC actions, combos);
   **Backups** snapshot the whole pad. The first time the widget sees a pad it backs it up
   automatically (`%APPDATA%\click-trading\backups\first-seen-*.clicker-backup.json`).
-- **Settings:** start with Windows, pop up when the pad is plugged in, light/dark theme,
-  trading-light brightness.
+- **Settings:** quick lock, start with Windows, pop up when the pad is plugged in, light/dark
+  theme, trading-light brightness.
+
+### Quick lock
+
+Press **all three keys together, twice in a row**: the clicker locks. Its keys do nothing and its
+lights go off. Do it again and everything comes back exactly as it was: your mapping and lights,
+or Click Trading's keys and lights if it had them.
+
+- The panel shows **Locked** with an **Unlock** button, the lock button in the panel's header
+  locks or unlocks it, and so does **Lock / unlock the clicker** in the tray icon's menu.
+- "Together" means within 100 ms; the second press has to come within 0.9 s of the first.
+- While Click Trading has the keys, locking also makes the desk safe, and the desk shows
+  **Pad locked**. Several keys pressed at once never trade: the desk ignores them and makes
+  itself safe. If the desk is **armed**, the first key of a three-key press may still act before
+  the second one lands, so make the desk safe (Esc) before you lock.
+- Unplugging the pad, or restarting Click Widget, always unlocks it.
+- To have it, Click Widget reads every press itself (see *Combos* below), so the gesture never
+  types anything. Turn **Quick lock** off in Settings if you would rather the pad acted entirely
+  on its own; turning it off while locked unlocks the pad.
 
 ### What a key can do
 
@@ -42,27 +60,31 @@ Every Developer and Run action has a ▶ button to try it before assigning it.
 ### Combos
 
 The **Combos** tab sets an action for K1+K2, K2+K3, K1+K3 and all three together. Press the
-keys within about 70 ms of each other.
+keys within about 100 ms of each other.
 
 - A key that is part of no combo still acts the moment you press it.
-- A key that is part of a combo waits up to 70 ms for its partner. A quick tap acts as soon as
+- A key that is part of a combo waits up to 100 ms for its partner. A quick tap acts as soon as
   you let go, so you won't notice the wait.
 - Pressing two keys that have no combo does both keys' own actions.
-- While Click Widget handles the keys, it also does each key's own pad action: shortcuts,
-  media keys and the pad's light controls (brightness, lights on/off, next effect, effect
-  speed). Mouse, tap/hold and layer actions it can't do; the key editor warns about those, and
-  pressing such a key says why nothing happened.
+- With quick lock on, all three keys together is the lock gesture: a single three-key press
+  does its combo (if one is set) once it is clear no second press is coming, never the three
+  keys' own actions.
+- While Click Widget handles the keys, it does each key's own pad action itself when this PC
+  can (shortcuts, media keys, the pad's light controls). What only the pad can do (screen
+  brightness, mouse buttons, tap/hold) stays on the pad, which does it immediately. Layer keys
+  can't work then; the key editor warns about those.
 - Holding a single key repeats it, like a keyboard (typing, volume, brightness). Holding never
   repeats anything that opens a program or runs a command, and a combo never repeats.
 - If something can't start (a wrong path, say), the panel says why for a few seconds.
   Declining Windows' administrator prompt isn't reported as an error.
 
-Combos and PC actions need Click Widget, because the pad's firmware can't do them. While any
-are set, Click Widget switches the pad to a silent layer, reads the presses itself and performs
-every action, including single presses (shortcuts are typed for you). Your saved mapping stays
-on the pad's first layer, so on another computer, or with Click Widget closed, the pad does its
-saved shortcuts and media keys. Saving always happens with the first layer active, so the pad
-never wakes up silent elsewhere.
+Quick lock, combos and PC actions need Click Widget, because the pad's firmware can't do them.
+While any of them is on, Click Widget switches the pad to its own layer, reads the presses itself
+and performs the actions, including single presses (shortcuts are typed for you). Your saved
+mapping stays on the pad's first layer, so on another computer, or with Click Widget closed,
+the pad does its saved shortcuts and media keys. Saving always happens with the first layer
+active, so the pad never wakes up silent elsewhere. If Click Widget is ended abruptly (say,
+from Task Manager), unplug and replug the pad to get its own mapping back.
 
 ### Plugging the pad into another computer
 

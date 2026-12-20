@@ -5,8 +5,10 @@
 //!
 //! Layers on the pad:
 //! - **Layer 0** holds the mapping the pad performs by itself (and keeps on other computers).
-//! - **Layer 3** is used while Click Widget performs actions on the PC (developer tools, commands,
-//!   combos): its keys send nothing, Click Widget reads presses and acts. LED settings are
+//! - **Layer 2** is the quick lock: silent keys, lights off.
+//! - **Layer 3** is used while Click Widget handles the keys (quick lock, PC actions, combos):
+//!   keys whose action this PC can reproduce send nothing and Click Widget performs them; keys
+//!   only the pad can do (screen brightness, mouse, ...) keep their own action. LED settings are
 //!   mirrored from layer 0 so the lights look the same.
 //! - **Layer 4** is Click Trading's: silent keys, live trading lights.
 //!
@@ -27,7 +29,10 @@ use serde_json::{json, Value};
 use crate::chords::{Chords, Press};
 use crate::config::{backups_dir, Combo, Config, PadPrefs, Profile, Settings};
 use crate::hostactions::{self, Outcome, PcAction};
+use crate::lockgesture::{Gesture, LockGesture, AGAIN_WITHIN};
 
+/// Layer used while the pad is locked: silent keys, lights off.
+pub const LOCK_LAYER: usize = 2;
 /// Layer used while Click Widget performs actions on the PC.
 pub const WIDGET_LAYER: usize = 3;
 /// Layer used in trading mode. Factory mapping leaves layers 2-4 empty; the widget reserves 3-4.
@@ -40,6 +45,8 @@ const FLASH_FOR: Duration = Duration::from_millis(160);
 const ERROR_FOR: Duration = Duration::from_secs(6);
 /// One press of a brightness key changes the lights by this much, in percent.
 const BRIGHTNESS_STEP: u8 = 10;
+/// All three keys.
+const ALL_KEYS: u8 = 0b111;
 
 pub type Reply = Sender<Result<Value, String>>;
 
@@ -78,6 +85,8 @@ pub enum Cmd {
         name: String,
     },
     UpdateSettings(Settings),
+    /// Lock (keys and lights off) or unlock the pad, as the quick-lock gesture does.
+    SetLocked(bool),
     Refresh,
     /// The app is quitting: hand the keys back and leave the pad on its normal layer.
     Shutdown,
@@ -171,6 +180,8 @@ pub struct WidgetState {
     pub error: Option<String>,
     /// Increments every time a pad is plugged in while the app runs (not at start-up).
     pub plug_seq: u64,
+    /// The pad is locked: its keys do nothing and its lights are off until it is unlocked.
+    pub locked: bool,
 }
 
 pub struct Worker {
@@ -205,6 +216,14 @@ pub struct Worker {
     error_shown: Option<(String, Instant)>,
     /// Brightness before a "lights off" key, restored by "lights on".
     lights_were: Option<u8>,
+    /// Quick lock: the pad is silent and dark until the gesture (or the panel) unlocks it.
+    locked: bool,
+    lock: LockGesture,
+    /// A three-key press that may be the first half of the lock gesture; if no second one
+    /// follows in time it does its combo (if one is set).
+    pending_triple: Option<Instant>,
+    /// For a pad that shows layer-0 lights whatever the layer: those lights, to put back on unlock.
+    lock_led_snapshot: Option<Vec<LedSlot>>,
     last_connect_try: Option<Instant>,
     ever_connected: bool,
     plug_seq: u64,
@@ -223,6 +242,16 @@ fn serial_id(serial: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric())
         .take(8)
         .collect()
+}
+
+/// The same light switched off: static, black, and dark when pressed too.
+fn dark(mut a: LedAction) -> LedAction {
+    a.mode &= !0x30; // static colour source
+    a.set(LedEffect::Static, 0);
+    a.color = Rgb::OFF;
+    a.event = 0;
+    a.color_table = 0;
+    a
 }
 
 fn mask_of(p: &[bool; 3]) -> u8 {
@@ -262,6 +291,10 @@ impl Worker {
             combo_masks: vec![],
             error_shown: None,
             lights_were: None,
+            locked: false,
+            lock: LockGesture::default(),
+            pending_triple: None,
+            lock_led_snapshot: None,
             last_connect_try: None,
             ever_connected: false,
             plug_seq: 0,
@@ -275,7 +308,7 @@ impl Worker {
             if self.pad.is_none() {
                 self.try_connect();
             }
-            let wait = if self.claimed.is_some() || self.widget_mode {
+            let wait = if self.claimed.is_some() || self.widget_mode || self.locked {
                 POLL_FAST
             } else {
                 POLL_IDLE
@@ -294,8 +327,11 @@ impl Worker {
         self.shutdown();
     }
 
-    /// Never leave the pad in trading or widget mode when the app goes away.
+    /// Never leave the pad locked, or in trading or widget mode, when the app goes away.
     fn shutdown(&mut self) {
+        if let Err(e) = self.set_locked(false) {
+            self.error = Some(e);
+        }
         self.release_internal("Click Widget closed");
         if let Some(pad) = self.pad.as_mut() {
             let _ = pad.set_layer(0);
@@ -383,6 +419,7 @@ impl Worker {
                 self.pad_id = serial_id(&pad.found.serial);
                 self.pad = Some(pad);
                 self.widget_mode = false;
+                self.forget_lock();
                 self.error = None;
                 if self.ever_connected {
                     self.plug_seq += 1;
@@ -434,6 +471,8 @@ impl Worker {
             self.pressed = [false; 3];
             self.widget_mode = false;
             self.chords.reset(0);
+            // Unplugged: the pad comes back with its saved settings, so unlocked.
+            self.forget_lock();
             if self.claimed.take().is_some() {
                 let _ = self.to_trading.send(ToTrading::Released {
                     reason: "the pad was unplugged".into(),
@@ -487,21 +526,31 @@ impl Worker {
     /// layer is switched when the trading app releases the keys.
     fn sync_mode(&mut self) -> Result<(), String> {
         let prefs = self.prefs();
-        let want = prefs.needs_widget();
+        let quick_lock = self.config.settings.quick_lock;
+        let want = prefs.needs_widget() || quick_lock;
         self.combo_masks = prefs.combos.iter().map(Combo::mask).collect();
+        if quick_lock && !self.combo_masks.contains(&ALL_KEYS) {
+            // So a key waits for the other two: three keys together is the lock gesture.
+            self.combo_masks.push(ALL_KEYS);
+        }
         if self.pad.is_none() {
             return Ok(());
         }
         if want && self.layer_count() <= WIDGET_LAYER {
-            return Err("This pad has no spare layer for PC actions and combos.".into());
+            return Err(
+                "This pad has no spare layer for quick lock, PC actions and combos.".into(),
+            );
         }
         if want {
-            // Silence the widget layer's keys and mirror the normal lights onto it.
+            // Keys Click Widget performs go silent; keys only the pad can do keep their action.
+            // The normal lights are mirrored onto the layer.
             let mirror: Vec<LedSlot> = self.leds.clone();
             let pad = self.pad.as_mut().ok_or("The pad is not connected.")?;
-            for slot in &mut self.keys {
-                if slot.layers[WIDGET_LAYER] != KeyAction::none() {
-                    slot.layers[WIDGET_LAYER] = KeyAction::none();
+            for (i, slot) in self.keys.iter_mut().enumerate() {
+                let action =
+                    hostactions::widget_layer_action(&slot.layers[0], prefs.pc_action(i).is_some());
+                if slot.layers[WIDGET_LAYER] != action {
+                    slot.layers[WIDGET_LAYER] = action;
                     pad.write_key(slot).map_err(err)?;
                 }
             }
@@ -518,7 +567,7 @@ impl Worker {
             // A key that is down right now must not fire late in the new mode.
             self.chords.reset(mask_of(&self.pressed));
         }
-        if changed && self.claimed.is_none() {
+        if changed && self.claimed.is_none() && !self.locked {
             let layer = self.base_layer();
             self.pad()?.set_layer(layer).map_err(err)?;
         }
@@ -660,6 +709,16 @@ impl Worker {
             if mask & (1 << i) == 0 {
                 continue;
             }
+            // On Click Widget's layer the pad already did what only it can do (screen brightness,
+            // mouse, ...): don't do it twice.
+            let on_pad = self.keys.get(i).is_some_and(|k| {
+                k.layers
+                    .get(WIDGET_LAYER)
+                    .is_some_and(|a| *a != KeyAction::none())
+            });
+            if on_pad {
+                continue;
+            }
             // The key's PC action, else what the pad itself would do (its saved mapping).
             let own = self.keys.get(i).map(|k| k.layers[0]);
             let action = prefs
@@ -685,17 +744,135 @@ impl Worker {
         }
     }
 
-    /// Widget-mode key handling; the rules live in [`Chords`]. True when the panel should be
-    /// refreshed (brightness, lights or a problem changed).
+    /// Widget-mode key handling; the rules live in [`Chords`] and [`LockGesture`]. True when
+    /// the panel should be refreshed (brightness, lights, the lock or a problem changed).
     fn widget_keys(&mut self, down: u8) -> bool {
-        let press = self.chords.step(down, Instant::now(), &self.combo_masks);
-        let Some(press) = press else { return false };
+        let now = Instant::now();
+        let quick_lock = self.config.settings.quick_lock;
+        if quick_lock && self.lock.step(down, now) == Some(Gesture::Toggle) {
+            if let Err(e) = self.set_locked(true) {
+                self.error = Some(e);
+            }
+            return true;
+        }
         let before = (self.prefs().brightness, self.dirty, self.error.clone());
-        match press {
-            Press::Down(mask) => self.fire(mask, false),
-            Press::Repeat(mask) => self.fire(mask, true),
+        match self.chords.step(down, now, &self.combo_masks) {
+            // Maybe the first half of the lock gesture: decide once the time for a second is up.
+            Some(Press::Down(ALL_KEYS)) if quick_lock => self.pending_triple = Some(now),
+            Some(Press::Down(mask)) => self.fire(mask, false),
+            Some(Press::Repeat(mask)) => self.fire(mask, true),
+            None => {}
+        }
+        if self
+            .pending_triple
+            .is_some_and(|t| now.saturating_duration_since(t) > AGAIN_WITHIN)
+        {
+            // A lone three-key press: its combo, if one is set (never the three keys' own actions).
+            self.pending_triple = None;
+            if let Some(Combo { action, .. }) = self.prefs().combo(ALL_KEYS).cloned() {
+                self.perform(&action);
+            }
         }
         before != (self.prefs().brightness, self.dirty, self.error.clone())
+    }
+
+    // -- quick lock --------------------------------------------------------------------------
+
+    /// The lock state is gone with the pad (unplugged, or a new connection): start unlocked.
+    fn forget_lock(&mut self) {
+        self.locked = false;
+        self.lock.reset();
+        self.pending_triple = None;
+        self.lock_led_snapshot = None;
+    }
+
+    /// Lock: the pad moves to a layer whose keys send nothing and whose lights are off. Only the
+    /// gesture (or the panel) does anything until it is unlocked, which puts back exactly what
+    /// was there: the normal mapping and lights, or Click Trading's keys and lights.
+    fn set_locked(&mut self, on: bool) -> Result<(), String> {
+        if on == self.locked {
+            return Ok(());
+        }
+        if self.pad.is_none() {
+            if !on {
+                self.forget_lock();
+            }
+            return if on {
+                Err("The pad is not connected.".into())
+            } else {
+                Ok(())
+            };
+        }
+        if on {
+            if self.layer_count() <= LOCK_LAYER {
+                return Err("This pad has no spare layer for the lock.".into());
+            }
+            let follow = self.config.settings.lights_follow_layer;
+            let pad = self.pad.as_mut().ok_or("The pad is not connected.")?;
+            for slot in &mut self.keys {
+                if slot.layers[LOCK_LAYER] != KeyAction::none() {
+                    slot.layers[LOCK_LAYER] = KeyAction::none();
+                    pad.write_key(slot).map_err(err)?;
+                }
+            }
+            for slot in &mut self.leds {
+                let off = dark(slot.layers[LOCK_LAYER]);
+                if slot.layers[LOCK_LAYER] != off {
+                    slot.layers[LOCK_LAYER] = off;
+                    pad.write_led(slot).map_err(err)?;
+                }
+            }
+            if !follow {
+                // This pad shows layer-0 lights whatever the layer: darken them for now.
+                self.lock_led_snapshot = Some(self.leds.clone());
+                for slot in &mut self.leds {
+                    let off = dark(slot.layers[0]);
+                    if slot.layers[0] != off {
+                        slot.layers[0] = off;
+                        pad.write_led(slot).map_err(err)?;
+                    }
+                }
+            }
+            pad.set_layer(LOCK_LAYER as u8).map_err(err)?;
+            self.locked = true;
+            self.flash_until = None;
+        } else {
+            let layer = if self.claimed.is_some() && self.layer_count() > TRADING_LAYER {
+                TRADING_LAYER as u8
+            } else {
+                self.base_layer()
+            };
+            let pad = self.pad.as_mut().ok_or("The pad is not connected.")?;
+            if let Some(leds) = self.lock_led_snapshot.take() {
+                for (orig, now) in leds.iter().zip(self.leds.iter()) {
+                    if orig != now {
+                        pad.write_led(orig).map_err(err)?;
+                    }
+                }
+                self.leds = leds;
+            }
+            pad.set_layer(layer).map_err(err)?;
+            self.locked = false;
+            if self.claimed.is_some() {
+                if let Some(f) = self.frame {
+                    self.write_frame(f, false)?;
+                }
+            }
+        }
+        self.lock.reset();
+        self.pending_triple = None;
+        // Keys still held from the gesture must not fire afterwards.
+        self.chords.reset(mask_of(&self.pressed));
+        let _ = self.to_trading.send(ToTrading::Locked { locked: on });
+        Ok(())
+    }
+
+    fn not_while_locked(&self) -> Result<(), String> {
+        if self.locked {
+            Err("The clicker is locked. Unlock it first: press all three keys together twice, or use Unlock here.".into())
+        } else {
+            Ok(())
+        }
     }
 
     /// Clear a shown problem after a while, and pick up failures from launched programs.
@@ -742,7 +919,7 @@ impl Worker {
                     }
                 }
                 if now != self.pressed {
-                    if self.claimed.is_some() {
+                    if self.claimed.is_some() && !self.locked {
                         for (k, (&n, &was)) in now.iter().zip(self.pressed.iter()).enumerate() {
                             if n != was {
                                 let _ = self.to_trading.send(ToTrading::Key {
@@ -755,7 +932,18 @@ impl Worker {
                     self.pressed = now;
                     self.publish();
                 }
-                if self.claimed.is_none() && self.widget_mode && self.widget_keys(mask_of(&now)) {
+                let down = mask_of(&now);
+                if self.locked || self.claimed.is_some() {
+                    // Locked: only the gesture gets through. Trading: presses already went to
+                    // Click Trading; the gesture is watched alongside.
+                    let gesture = self.config.settings.quick_lock || self.locked;
+                    if gesture && self.lock.step(down, Instant::now()) == Some(Gesture::Toggle) {
+                        if let Err(e) = self.set_locked(!self.locked) {
+                            self.error = Some(e);
+                        }
+                        self.publish();
+                    }
+                } else if self.widget_mode && self.widget_keys(down) {
                     self.publish();
                 }
             }
@@ -797,6 +985,7 @@ impl Worker {
             }
             Cmd::SetKey { key, action } => {
                 self.not_while_claimed()?;
+                self.not_while_locked()?;
                 let mut slot = self.slot_key(key)?;
                 slot.layers[0] = action;
                 self.pad()?.write_key(&slot).map_err(err)?;
@@ -805,13 +994,15 @@ impl Worker {
                 if self.prefs().pc_action(key as usize).is_some() {
                     self.prefs_mut().set_pc_action(key as usize, None);
                     self.save_config()?;
-                    self.sync_mode()?;
                 }
+                // Click Widget's layer follows: silent if this PC can do it, else the pad's own.
+                self.sync_mode()?;
                 self.dirty = true;
                 Ok(Value::Null)
             }
             Cmd::SetLed { key, action } => {
                 self.not_while_claimed()?;
+                self.not_while_locked()?;
                 let i = key as usize;
                 self.prefs_mut().set_base_color(i, action.color);
                 self.save_config()?;
@@ -843,6 +1034,7 @@ impl Worker {
             }
             Cmd::SetBrightness(pct) => {
                 self.not_while_claimed()?;
+                self.not_while_locked()?;
                 self.prefs_mut().brightness = pct.min(100);
                 self.save_config()?;
                 self.apply_brightness()?;
@@ -858,6 +1050,7 @@ impl Worker {
             }
             Cmd::Save => {
                 self.not_while_claimed()?;
+                self.not_while_locked()?;
                 // Save with layer 0 active, so the pad never wakes up silent elsewhere.
                 let back = self.base_layer();
                 let pad = self.pad()?;
@@ -875,6 +1068,7 @@ impl Worker {
             }
             Cmd::Revert => {
                 self.not_while_claimed()?;
+                self.not_while_locked()?;
                 let (keys, leds, prefs) = self.saved.clone().ok_or("nothing to revert to")?;
                 let pad = self.pad()?;
                 for k in &keys {
@@ -907,6 +1101,7 @@ impl Worker {
             }
             Cmd::Restore { path } => {
                 self.not_while_claimed()?;
+                self.not_while_locked()?;
                 let b: Backup = serde_json::from_str(&std::fs::read_to_string(&path).map_err(err)?)
                     .map_err(err)?;
                 let pad = self.pad()?;
@@ -955,6 +1150,7 @@ impl Worker {
             }
             Cmd::ApplyProfile { name } => {
                 self.not_while_claimed()?;
+                self.not_while_locked()?;
                 let p = self
                     .config
                     .profiles
@@ -998,8 +1194,21 @@ impl Worker {
             Cmd::UpdateSettings(s) => {
                 let mut s = s;
                 s.trading_brightness = s.trading_brightness.clamp(5, 100);
+                let lock_off = self.config.settings.quick_lock && !s.quick_lock;
                 self.config.settings = s;
                 self.save_config()?;
+                if lock_off {
+                    // Turning quick lock off must not leave the pad locked with no gesture.
+                    self.set_locked(false)?;
+                }
+                // Quick lock decides whether Click Widget handles the keys.
+                if self.claimed.is_none() {
+                    self.sync_mode()?;
+                }
+                Ok(Value::Null)
+            }
+            Cmd::SetLocked(on) => {
+                self.set_locked(on)?;
                 Ok(Value::Null)
             }
             Cmd::Shutdown => {
@@ -1008,6 +1217,10 @@ impl Worker {
             }
             Cmd::TradingConnected(on) => {
                 self.trading_connected = on;
+                if on && self.locked {
+                    // A Click Trading that connects now learns that the clicker is locked.
+                    let _ = self.to_trading.send(ToTrading::Locked { locked: true });
+                }
                 if !on {
                     self.release_internal("Click Trading disconnected");
                 }
@@ -1078,7 +1291,9 @@ impl Worker {
                     pad.write_key(slot).map_err(err)?;
                 }
             }
-            pad.set_layer(TRADING_LAYER as u8).map_err(err)?;
+            if !self.locked {
+                pad.set_layer(TRADING_LAYER as u8).map_err(err)?;
+            }
             self.light_layer = if follow { TRADING_LAYER } else { 0 };
         } else {
             // No spare layer: silence layer 0 in RAM and restore it on release.
@@ -1089,7 +1304,12 @@ impl Worker {
             }
             self.light_layer = 0;
         }
-        self.led_snapshot = Some(self.leds.clone());
+        // While locked (with lights that ignore the layer) the real lights are in the lock snapshot.
+        self.led_snapshot = Some(
+            self.lock_led_snapshot
+                .clone()
+                .unwrap_or_else(|| self.leds.clone()),
+        );
         self.claimed = Some(labels);
         let _ = self.to_trading.send(ToTrading::Claimed);
         let amber = LightFrame::solid(Rgb::new(255, 150, 0).scaled(25));
@@ -1105,8 +1325,11 @@ impl Worker {
         self.frame = None;
         self.flash_until = None;
         let back = self.base_layer();
+        let locked = self.locked;
         if let Some(pad) = self.pad.as_mut() {
-            let _ = pad.set_layer(back);
+            if !locked {
+                let _ = pad.set_layer(back);
+            }
             if let Some(keys) = self.key_snapshot.take() {
                 for k in &keys {
                     let _ = pad.write_key(k);
@@ -1114,12 +1337,17 @@ impl Worker {
                 self.keys = keys;
             }
             if let Some(leds) = self.led_snapshot.take() {
-                for (orig, now) in leds.iter().zip(self.leds.iter()) {
-                    if orig != now {
-                        let _ = pad.write_led(orig);
+                if locked && self.lock_led_snapshot.is_some() {
+                    // Still dark while locked: these lights come back on unlock.
+                    self.lock_led_snapshot = Some(leds);
+                } else {
+                    for (orig, now) in leds.iter().zip(self.leds.iter()) {
+                        if orig != now {
+                            let _ = pad.write_led(orig);
+                        }
                     }
+                    self.leds = leds;
                 }
-                self.leds = leds;
             }
         }
         // A key still held from trading must not fire as a widget action.
@@ -1135,6 +1363,10 @@ impl Worker {
 
     /// Map a frame to LED-slot effects and write the slots that changed.
     fn write_frame(&mut self, frame: LightFrame, allow_flash: bool) -> Result<(), String> {
+        if self.locked {
+            // Dark while locked; the latest frame is written on unlock.
+            return Ok(());
+        }
         let bright = self.config.settings.trading_brightness;
         let layer = self.light_layer;
         let flashing = allow_flash && frame.pattern == LightPattern::Flash;
@@ -1293,6 +1525,7 @@ impl Worker {
             backups: self.backups(),
             error: self.error.clone(),
             plug_seq: self.plug_seq,
+            locked: self.locked,
         };
         (self.emit)(&state);
     }
