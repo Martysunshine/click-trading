@@ -24,6 +24,7 @@ use clicker::v2::BroadcastItem;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::chords::{Chords, Press};
 use crate::config::{backups_dir, Combo, Config, PadPrefs, Profile, Settings};
 use crate::hostactions::{self, Outcome, PcAction};
 
@@ -35,8 +36,10 @@ const POLL_FAST: Duration = Duration::from_millis(8);
 const POLL_IDLE: Duration = Duration::from_millis(40);
 const RECONNECT_EVERY: Duration = Duration::from_secs(3);
 const FLASH_FOR: Duration = Duration::from_millis(160);
-/// Keys pressed within this window count as pressed together.
-const CHORD_WINDOW: Duration = Duration::from_millis(70);
+/// A problem is shown for this long, then cleared (the panel must not keep a stale message).
+const ERROR_FOR: Duration = Duration::from_secs(6);
+/// One press of a brightness key changes the lights by this much, in percent.
+const BRIGHTNESS_STEP: u8 = 10;
 
 pub type Reply = Sender<Result<Value, String>>;
 
@@ -118,6 +121,9 @@ pub struct KeyView {
     /// What Click Widget does instead on this PC, if set.
     pub pc_action: Option<PcAction>,
     pub pc_describe: Option<String>,
+    /// Click Widget can do the pad's own action itself while it handles the keys. When false
+    /// (mouse, tap/hold, layer keys) the key does nothing then, and the panel says so.
+    pub widget_can_do: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -191,11 +197,14 @@ pub struct Worker {
     frame: Option<LightFrame>,
     flash_until: Option<Instant>,
     pressed: [bool; 3],
-    /// Combo detection: when the first key of a press went down, and which keys joined.
-    chord_start: Option<Instant>,
-    chord_mask: u8,
-    /// A press already fired; wait until every key is up before the next.
-    chord_done: bool,
+    /// Widget mode: which keys count as pressed together, and held-key repeat.
+    chords: Chords,
+    /// Key sets that have a combo action, cached for the poll loop.
+    combo_masks: Vec<u8>,
+    /// The problem being shown and since when, so it can expire.
+    error_shown: Option<(String, Instant)>,
+    /// Brightness before a "lights off" key, restored by "lights on".
+    lights_were: Option<u8>,
     last_connect_try: Option<Instant>,
     ever_connected: bool,
     plug_seq: u64,
@@ -249,9 +258,10 @@ impl Worker {
             frame: None,
             flash_until: None,
             pressed: [false; 3],
-            chord_start: None,
-            chord_mask: 0,
-            chord_done: false,
+            chords: Chords::default(),
+            combo_masks: vec![],
+            error_shown: None,
+            lights_were: None,
             last_connect_try: None,
             ever_connected: false,
             plug_seq: 0,
@@ -423,7 +433,7 @@ impl Worker {
             self.pad = None;
             self.pressed = [false; 3];
             self.widget_mode = false;
-            self.chord_start = None;
+            self.chords.reset(0);
             if self.claimed.take().is_some() {
                 let _ = self.to_trading.send(ToTrading::Released {
                     reason: "the pad was unplugged".into(),
@@ -476,7 +486,9 @@ impl Worker {
     /// Enter or leave widget mode to match the settings. Trading mode takes precedence: the
     /// layer is switched when the trading app releases the keys.
     fn sync_mode(&mut self) -> Result<(), String> {
-        let want = self.prefs().needs_widget();
+        let prefs = self.prefs();
+        let want = prefs.needs_widget();
+        self.combo_masks = prefs.combos.iter().map(Combo::mask).collect();
         if self.pad.is_none() {
             return Ok(());
         }
@@ -502,6 +514,10 @@ impl Worker {
         }
         let changed = want != self.widget_mode;
         self.widget_mode = want;
+        if changed {
+            // A key that is down right now must not fire late in the new mode.
+            self.chords.reset(mask_of(&self.pressed));
+        }
         if changed && self.claimed.is_none() {
             let layer = self.base_layer();
             self.pad()?.set_layer(layer).map_err(err)?;
@@ -533,40 +549,109 @@ impl Worker {
         Ok(())
     }
 
-    fn adjust_brightness(&mut self, step: i8) -> Result<(), String> {
-        let cur = self.prefs().brightness as i16;
-        let next = if step == 0 {
-            // Lights on/off.
-            if cur > 0 {
-                0
-            } else {
-                100
-            }
-        } else {
-            (cur + step as i16).clamp(0, 100)
-        };
-        self.prefs_mut().brightness = next as u8;
+    /// Set the brightness preference and the lights to match.
+    fn set_brightness(&mut self, pct: u8) -> Result<(), String> {
+        let pct = pct.min(100);
+        if pct == self.prefs().brightness {
+            return Ok(());
+        }
+        self.prefs_mut().brightness = pct;
         self.save_config()?;
         self.apply_brightness()
     }
 
-    /// Perform what a key or combo is set to do on this PC.
-    fn perform(&mut self, a: &PcAction) {
-        match hostactions::perform(a) {
-            Ok(Outcome::Done) => {}
-            Ok(Outcome::Brightness(step)) => {
-                if let Err(e) = self.adjust_brightness(step) {
-                    self.error = Some(e);
-                }
+    fn adjust_brightness(&mut self, step: i8) -> Result<(), String> {
+        if step == 0 {
+            return self.pad_control(KeyAction::OP_LIGHTS_TOGGLE);
+        }
+        let next = (self.prefs().brightness as i16 + step as i16).clamp(0, 100);
+        self.set_brightness(next as u8)
+    }
+
+    /// The pad's own light controls, done by Click Widget while it handles the keys (the pad
+    /// cannot see the press then). Brightness is remembered with the pad's preferences; effect
+    /// and speed changes are live on the pad until saved, like edits in the panel.
+    fn pad_control(&mut self, op: u8) -> Result<(), String> {
+        let cur = self.prefs().brightness;
+        match op {
+            KeyAction::OP_BRIGHTNESS_UP => self.set_brightness(cur.saturating_add(BRIGHTNESS_STEP)),
+            KeyAction::OP_BRIGHTNESS_DOWN => {
+                self.set_brightness(cur.saturating_sub(BRIGHTNESS_STEP))
             }
-            Err(e) => self.error = Some(e),
+            KeyAction::OP_LIGHTS_OFF => self.lights_off(),
+            KeyAction::OP_LIGHTS_ON => self.lights_on(),
+            KeyAction::OP_LIGHTS_TOGGLE if cur > 0 => self.lights_off(),
+            KeyAction::OP_LIGHTS_TOGGLE => self.lights_on(),
+            KeyAction::OP_EFFECT_NEXT => {
+                // All keys move to the same next effect, so they stay in step.
+                let first = self.leds.first().map(|l| l.layers[0].effect());
+                let next = hostactions::next_effect(first.ok_or("The pad has no lights.")?);
+                self.restyle_lights(|a| hostactions::with_effect(a, next))
+            }
+            KeyAction::OP_SPEED_UP => {
+                self.restyle_lights(|a| hostactions::with_speed_step(a, true))
+            }
+            KeyAction::OP_SPEED_DOWN => {
+                self.restyle_lights(|a| hostactions::with_speed_step(a, false))
+            }
+            other => Err(format!(
+                "{} can only be done by the pad itself",
+                KeyAction::control_name(other)
+            )),
         }
     }
 
-    /// Single key or combo, once the chord window has settled.
-    fn fire(&mut self, mask: u8) {
+    fn lights_off(&mut self) -> Result<(), String> {
+        let cur = self.prefs().brightness;
+        if cur > 0 {
+            self.lights_were = Some(cur);
+        }
+        self.set_brightness(0)
+    }
+
+    fn lights_on(&mut self) -> Result<(), String> {
+        if self.prefs().brightness > 0 {
+            return Ok(());
+        }
+        let back = self.lights_were.take().filter(|&b| b > 0).unwrap_or(100);
+        self.set_brightness(back)
+    }
+
+    /// Change every light's layer-0 effect the same way (live, not saved).
+    fn restyle_lights(&mut self, f: impl Fn(LedAction) -> LedAction) -> Result<(), String> {
+        for i in 0..self.leds.len() {
+            let a = self.leds[i].layers[0];
+            let b = f(a);
+            if b != a {
+                self.put_led(i, b)?;
+                self.dirty = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Perform what a key or combo is set to do on this PC.
+    fn perform(&mut self, a: &PcAction) {
+        let done = match hostactions::perform(a) {
+            Ok(Outcome::Done) => Ok(()),
+            Ok(Outcome::Brightness(step)) => self.adjust_brightness(step),
+            Ok(Outcome::Pad(op)) => self.pad_control(op),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = done {
+            self.error = Some(e);
+        }
+    }
+
+    /// Perform a press. Two or three keys together do their combo; if that key set has no
+    /// combo, each key does its own action. `repeat` is a held key repeating: only actions that
+    /// repeat on a real keyboard (typing, volume, brightness) are performed again.
+    fn fire(&mut self, mask: u8, repeat: bool) {
         let prefs = self.prefs();
         if mask.count_ones() >= 2 {
+            if repeat {
+                return;
+            }
             if let Some(Combo { action, .. }) = prefs.combo(mask).cloned() {
                 return self.perform(&action);
             }
@@ -575,49 +660,68 @@ impl Worker {
             if mask & (1 << i) == 0 {
                 continue;
             }
-            let action = prefs.pc_action(i).cloned().or_else(|| {
-                self.keys
-                    .get(i)
-                    .and_then(|k| hostactions::from_key_action(&k.layers[0]))
-            });
-            if let Some(a) = action {
-                self.perform(&a);
+            // The key's PC action, else what the pad itself would do (its saved mapping).
+            let own = self.keys.get(i).map(|k| k.layers[0]);
+            let action = prefs
+                .pc_action(i)
+                .cloned()
+                .or_else(|| own.as_ref().and_then(hostactions::from_key_action));
+            match action {
+                Some(a) if repeat && !hostactions::repeats(&a) => {}
+                Some(a) => self.perform(&a),
+                None => match own {
+                    // Say why the key did nothing, rather than failing silently.
+                    Some(k) if !repeat && !hostactions::widget_can_do(&k) => {
+                        self.error = Some(format!(
+                            "K{n}'s own action ({}) can't run while Click Widget handles the keys. \
+                             Give K{n} a shortcut, media or pad action.",
+                            k.describe(),
+                            n = i + 1
+                        ));
+                    }
+                    _ => {}
+                },
             }
         }
     }
 
-    /// Widget-mode key handling: wait a moment after the first key goes down so a second (or
-    /// third) can join and form a combo; fire once; ignore everything until all keys are up.
-    fn widget_keys(&mut self, before: u8, now: u8) {
-        if self.chord_done {
-            if now == 0 {
-                self.chord_done = false;
-            }
-            return;
+    /// Widget-mode key handling; the rules live in [`Chords`]. True when the panel should be
+    /// refreshed (brightness, lights or a problem changed).
+    fn widget_keys(&mut self, down: u8) -> bool {
+        let press = self.chords.step(down, Instant::now(), &self.combo_masks);
+        let Some(press) = press else { return false };
+        let before = (self.prefs().brightness, self.dirty, self.error.clone());
+        match press {
+            Press::Down(mask) => self.fire(mask, false),
+            Press::Repeat(mask) => self.fire(mask, true),
         }
-        let newly = now & !before;
-        if newly != 0 {
-            if self.chord_start.is_none() {
-                self.chord_start = Some(Instant::now());
-                self.chord_mask = 0;
-            }
-            self.chord_mask |= newly;
+        before != (self.prefs().brightness, self.dirty, self.error.clone())
+    }
+
+    /// Clear a shown problem after a while, and pick up failures from launched programs.
+    fn expire_error(&mut self) {
+        if let Some(e) = hostactions::take_launch_error() {
+            self.error = Some(e);
+            self.publish();
         }
-        let Some(t0) = self.chord_start else { return };
-        let any_combos = !self.prefs().combos.is_empty();
-        let released = before & !now != 0;
-        if !any_combos || released || self.chord_mask == 0b111 || t0.elapsed() >= CHORD_WINDOW {
-            let mask = self.chord_mask;
-            self.chord_start = None;
-            self.chord_mask = 0;
-            self.chord_done = now != 0;
-            self.fire(mask);
+        match (&self.error, &self.error_shown) {
+            (None, None) => {}
+            (None, Some(_)) => self.error_shown = None,
+            (Some(e), Some((shown, since))) if e == shown => {
+                if since.elapsed() >= ERROR_FOR {
+                    self.error = None;
+                    self.error_shown = None;
+                    self.publish();
+                }
+            }
+            (Some(e), _) => self.error_shown = Some((e.clone(), Instant::now())),
         }
     }
 
     // -- periodic work ----------------------------------------------------------------------
 
     fn tick(&mut self) {
+        self.expire_error();
         let Some(pad) = self.pad.as_mut() else { return };
         // Keys: physical bitmap (bit set = released) plus any press broadcasts.
         let state = pad.key_state();
@@ -637,7 +741,6 @@ impl Worker {
                         _ => {}
                     }
                 }
-                let before = mask_of(&self.pressed);
                 if now != self.pressed {
                     if self.claimed.is_some() {
                         for (k, (&n, &was)) in now.iter().zip(self.pressed.iter()).enumerate() {
@@ -652,12 +755,8 @@ impl Worker {
                     self.pressed = now;
                     self.publish();
                 }
-                if self.claimed.is_none() && self.widget_mode {
-                    let had_error = self.error.is_some();
-                    self.widget_keys(before, mask_of(&now));
-                    if self.error.is_some() && !had_error {
-                        self.publish();
-                    }
+                if self.claimed.is_none() && self.widget_mode && self.widget_keys(mask_of(&now)) {
+                    self.publish();
                 }
             }
             (Err(e), _) | (_, Err(e)) => return self.on_device_error(&e),
@@ -970,8 +1069,6 @@ impl Worker {
         }
         let layers = self.layer_count();
         let follow = self.config.settings.lights_follow_layer;
-        self.chord_start = None;
-        self.chord_done = false;
         let pad = self.pad.as_mut().ok_or("The pad is not connected.")?;
         if layers > TRADING_LAYER {
             // Make sure the trading layer types nothing, then switch to it.
@@ -1025,6 +1122,8 @@ impl Worker {
                 self.leds = leds;
             }
         }
+        // A key still held from trading must not fire as a widget action.
+        self.chords.reset(mask_of(&self.pressed));
         // Settings may have changed while trading had the keys.
         if let Err(e) = self.sync_mode() {
             self.error = Some(e);
@@ -1146,6 +1245,7 @@ impl Worker {
                         describe: k.layers[0].describe(),
                         pc_describe: pc.as_ref().map(hostactions::describe),
                         pc_action: pc,
+                        widget_can_do: hostactions::widget_can_do(&k.layers[0]),
                     }
                 })
                 .collect(),

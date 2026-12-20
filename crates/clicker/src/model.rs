@@ -202,9 +202,13 @@ impl KeyAction {
     pub const MODE_SW: u8 = 0x81;
 
     /// Control-option operations the pad performs itself ("按键数据" sheet, mode 0x3F).
+    pub const OP_LIGHTS_ON: u8 = 0x01;
+    pub const OP_LIGHTS_OFF: u8 = 0x02;
     pub const OP_LIGHTS_TOGGLE: u8 = 0x03;
     pub const OP_BRIGHTNESS_DOWN: u8 = 0x10;
     pub const OP_BRIGHTNESS_UP: u8 = 0x11;
+    pub const OP_SPEED_DOWN: u8 = 0x12;
+    pub const OP_SPEED_UP: u8 = 0x13;
     pub const OP_EFFECT_NEXT: u8 = 0x14;
 
     fn parse(b: &[u8]) -> Self {
@@ -256,13 +260,13 @@ impl KeyAction {
     pub fn control_name(op: u8) -> String {
         match op {
             0x00 => "Restart pad".into(),
-            0x01 => "Lights on".into(),
-            0x02 => "Lights off".into(),
+            Self::OP_LIGHTS_ON => "Lights on".into(),
+            Self::OP_LIGHTS_OFF => "Lights off".into(),
             Self::OP_LIGHTS_TOGGLE => "Lights on/off".into(),
             Self::OP_BRIGHTNESS_DOWN => "Brightness down".into(),
             Self::OP_BRIGHTNESS_UP => "Brightness up".into(),
-            0x12 => "Effect speed down".into(),
-            0x13 => "Effect speed up".into(),
+            Self::OP_SPEED_DOWN => "Effect speed down".into(),
+            Self::OP_SPEED_UP => "Effect speed up".into(),
             Self::OP_EFFECT_NEXT => "Next light effect".into(),
             0xF0..=0xF7 => format!("Profile {}", op - 0xF0 + 1),
             o => format!("control op 0x{o:02X}"),

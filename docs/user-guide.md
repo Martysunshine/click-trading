@@ -18,6 +18,9 @@ Click Widget lives in the system tray (the three-key icon). Click the icon to op
 - **Brightness** dims all three lights together. It is saved to the pad with *Save to pad*.
 - **Move and pin:** drag the panel by its header. The pin button keeps it on screen where you
   put it (and remembers the spot); unpinned, it is a tray pop-up that hides when you click away.
+- **Resize:** drag any edge of the panel to make it taller or wider; the size is remembered.
+  It always fits the screen it opens on, and everything inside scrolls, so no option is ever
+  out of reach.
 - **Profiles** keep named sets on this PC (keys, lights, brightness, PC actions, combos);
   **Backups** snapshot the whole pad. The first time the widget sees a pad it backs it up
   automatically (`%APPDATA%\click-trading\backups\first-seen-*.clicker-backup.json`).
@@ -40,6 +43,19 @@ Every Developer and Run action has a ▶ button to try it before assigning it.
 
 The **Combos** tab sets an action for K1+K2, K2+K3, K1+K3 and all three together. Press the
 keys within about 70 ms of each other.
+
+- A key that is part of no combo still acts the moment you press it.
+- A key that is part of a combo waits up to 70 ms for its partner. A quick tap acts as soon as
+  you let go, so you won't notice the wait.
+- Pressing two keys that have no combo does both keys' own actions.
+- While Click Widget handles the keys, it also does each key's own pad action: shortcuts,
+  media keys and the pad's light controls (brightness, lights on/off, next effect, effect
+  speed). Mouse, tap/hold and layer actions it can't do; the key editor warns about those, and
+  pressing such a key says why nothing happened.
+- Holding a single key repeats it, like a keyboard (typing, volume, brightness). Holding never
+  repeats anything that opens a program or runs a command, and a combo never repeats.
+- If something can't start (a wrong path, say), the panel says why for a few seconds.
+  Declining Windows' administrator prompt isn't reported as an error.
 
 Combos and PC actions need Click Widget, because the pad's firmware can't do them. While any
 are set, Click Widget switches the pad to a silent layer, reads the presses itself and performs

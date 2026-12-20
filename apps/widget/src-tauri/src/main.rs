@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chords;
 mod config;
 mod hostactions;
 mod panel;
@@ -18,7 +19,9 @@ use clicker::model::{KeyAction, LedAction};
 use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Rect, WebviewWindow, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Rect, WebviewWindow, WindowEvent,
+};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 use config::Settings;
@@ -33,6 +36,19 @@ struct Panel {
     prefs: PanelPrefs,
     shown_at: Instant,
     last_saved: Instant,
+    /// Position or size changed since the last write to disk.
+    unsaved: bool,
+}
+
+impl Panel {
+    /// Write changes to disk, at most every 400 ms while dragging; `now` forces it.
+    fn save(&mut self, now: bool) {
+        if self.unsaved && (now || self.last_saved.elapsed() > Duration::from_millis(400)) {
+            self.prefs.save();
+            self.last_saved = Instant::now();
+            self.unsaved = false;
+        }
+    }
 }
 
 type SharedPanel = Arc<Mutex<Panel>>;
@@ -254,9 +270,37 @@ fn shutdown(app: &AppHandle) {
             });
         }
         let _ = rx.recv_timeout(Duration::from_secs(2));
-        if let Ok(p) = state.panel.lock() {
-            p.prefs.save();
+        if let Ok(mut p) = state.panel.lock() {
+            p.unsaved = true;
+            p.save(true);
         }
+    }
+}
+
+/// Size the panel to what the user last chose (or the default), shrunk to fit the screen it
+/// is on. Runs before every show, so moving to a smaller display never leaves it cut off.
+fn fit_to_screen(w: &WebviewWindow, prefs: &PanelPrefs) {
+    let monitor = w
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| w.primary_monitor().ok().flatten());
+    let Some(m) = monitor else { return };
+    let screen = m.size().to_logical::<f64>(m.scale_factor());
+    let wanted = (
+        prefs.width.unwrap_or(panel::DEFAULT_SIZE.0),
+        prefs.height.unwrap_or(panel::DEFAULT_SIZE.1),
+    );
+    let (width, height) = panel::fit(wanted, (screen.width as u32, screen.height as u32));
+    let current = w
+        .inner_size()
+        .map(|s| s.to_logical::<f64>(w.scale_factor().unwrap_or(1.0)))
+        .ok();
+    let same = current.is_some_and(|c| {
+        (c.width - width as f64).abs() < 1.0 && (c.height - height as f64).abs() < 1.0
+    });
+    if !same {
+        let _ = w.set_size(LogicalSize::new(width as f64, height as f64));
     }
 }
 
@@ -306,6 +350,7 @@ fn show_panel(app: &AppHandle, rect: Option<Rect>) {
         return;
     };
     if let Ok(mut p) = state.panel.lock() {
+        fit_to_screen(&w, &p.prefs);
         match (p.prefs.pinned, p.prefs.x, p.prefs.y) {
             (true, Some(x), Some(y)) if on_screen(&w, x, y) => {
                 let _ = w.set_position(PhysicalPosition::new(x, y));
@@ -363,6 +408,7 @@ fn main() {
                 prefs: PanelPrefs::load(),
                 shown_at: Instant::now(),
                 last_saved: Instant::now(),
+                unsaved: false,
             }));
 
             let handle = app.handle().clone();
@@ -455,7 +501,10 @@ fn main() {
                         // A tray pop-up goes away when you click elsewhere; a pinned one stays.
                         let hide = panel_ev
                             .lock()
-                            .map(|p| !p.prefs.pinned && p.shown_at.elapsed() > BLUR_GRACE)
+                            .map(|mut p| {
+                                p.save(true);
+                                !p.prefs.pinned && p.shown_at.elapsed() > BLUR_GRACE
+                            })
                             .unwrap_or(false);
                         if hide {
                             let _ = w2.hide();
@@ -466,9 +515,23 @@ fn main() {
                             if p.prefs.pinned {
                                 p.prefs.x = Some(pos.x);
                                 p.prefs.y = Some(pos.y);
-                                if p.last_saved.elapsed() > Duration::from_millis(400) {
-                                    p.prefs.save();
-                                    p.last_saved = Instant::now();
+                                p.unsaved = true;
+                                p.save(false);
+                            }
+                        }
+                    }
+                    WindowEvent::Resized(size) => {
+                        // Remember the size the user dragged the panel to (not a minimise).
+                        let scale = w2.scale_factor().unwrap_or(1.0);
+                        let s = size.to_logical::<f64>(scale);
+                        let (width, height) = (s.width.round() as u32, s.height.round() as u32);
+                        if width >= panel::MIN_SIZE.0 && height >= panel::MIN_SIZE.1 {
+                            if let Ok(mut p) = panel_ev.lock() {
+                                if p.prefs.width != Some(width) || p.prefs.height != Some(height) {
+                                    p.prefs.width = Some(width);
+                                    p.prefs.height = Some(height);
+                                    p.unsaved = true;
+                                    p.save(false);
                                 }
                             }
                         }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Archive, Keyboard, Layers, Pin, PinOff, Power, RefreshCw, RotateCcw, Save, Settings as Gear, Sun, X } from 'lucide-react';
+import { Archive, ChevronDown, Keyboard, Layers, Pin, PinOff, Power, RefreshCw, RotateCcw, Save, Settings as Gear, Sun, X } from 'lucide-react';
 import { Button, Field, KeyRow, Keycap, Pill, Segmented, cx } from '@click/ui';
 import { ActionPicker } from './ActionPicker';
 import { api, effectOf, hex, ledLook, rgb, speedOf, withEffect, type Effect, type LedAction, type PanelPrefs, type WidgetState } from './api';
@@ -17,6 +17,8 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [panel, setPanel] = useState<PanelPrefs | null>(null);
   const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null);
+  // A problem reported by the widget itself; clicking the message hides that one.
+  const [hiddenError, setHiddenError] = useState<string | null>(null);
 
   useEffect(() => {
     void api.getState().then((x) => x && setSt(x));
@@ -50,6 +52,10 @@ export function App() {
   const claimed = st?.claimed ?? null;
   const locked = !st?.connected || !!claimed;
   const pinned = !!panel?.pinned;
+  const error = st?.error && st.error !== hiddenError ? st.error : null;
+  useEffect(() => {
+    if (!st?.error) setHiddenError(null);
+  }, [st?.error]);
 
   return (
     <div className={s.panel}>
@@ -134,12 +140,40 @@ export function App() {
         {tab === 'settings' && st && <SettingsTab st={st} run={run} />}
       </main>
 
+      <div className={s.toastAnchor}>
+        <AnimatePresence>
+          {(toast || error) && (
+            <motion.div
+              className={cx(s.toast, (toast?.bad || (!toast && error)) && s.toastBad)}
+              role="status"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 10 }}
+            >
+              <span>{toast?.text ?? error}</span>
+              <button
+                className={s.toastClose}
+                aria-label="Dismiss"
+                title="Dismiss"
+                onClick={() => {
+                  setToast(null);
+                  if (st?.error) setHiddenError(st.error);
+                }}
+              >
+                <X size={13} />
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
       <footer className={s.foot}>
         <AnimatePresence initial={false} mode="wait">
           {st?.dirty && !claimed ? (
             <motion.div key="dirty" className={s.dirty} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
-              <span>
-                <b>Live on the pad, not saved.</b> Unplugging it undoes these changes.
+              <span className={s.dirtyText} title="These changes are live on the pad but not saved in it. Unplugging it undoes them.">
+                <b>Not saved yet</b>
+                <small>Unplugging undoes it</small>
               </span>
               <div className={s.footBtns}>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(api.revert, 'Reverted')}>
@@ -158,18 +192,6 @@ export function App() {
         </AnimatePresence>
       </footer>
 
-      <AnimatePresence>
-        {(toast || st?.error) && (
-          <motion.div
-            className={cx(s.toast, (toast?.bad || (!toast && st?.error)) && s.toastBad)}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 10 }}
-          >
-            {toast?.text ?? st?.error}
-          </motion.div>
-        )}
-      </AnimatePresence>
     </div>
   );
 }
@@ -203,6 +225,12 @@ function shortLabel(d: string) {
   if (d === 'nothing') return '—';
   if (FRIENDLY[d]) return FRIENDLY[d];
   if (d.startsWith('media: ')) return d.slice(7);
+  // Pad-only actions from other tools have long technical names; keep the key readable.
+  if (d.startsWith('mouse ')) return 'Mouse';
+  if (d.startsWith('tap ')) return 'Tap / hold';
+  if (d.startsWith('FN layer ')) return `FN ${d.slice(9)}`;
+  if (d.startsWith('switch to layer ')) return `Layer ${d.slice(16)}`;
+  if (d.startsWith('mode 0x')) return 'Custom';
   return d.replace('Ctrl+', 'Ctrl ').replace('Shift+', 'Shift ').replace('Alt+', 'Alt ').replace('Win+', 'Win ');
 }
 
@@ -227,6 +255,7 @@ function KeysTab({ st, sel, setSel, locked, run }: { st: WidgetState; sel: numbe
             <Keycap
               key={i}
               label={label}
+              title={k ? `K${i + 1}: ${k.pc_describe ?? k.describe}` : undefined}
               caption={k?.pc_action ? `K${i + 1} · PC` : k && FRIENDLY[k.describe] ? k.describe : `K${i + 1}`}
               color={look.color}
               pattern={look.pattern}
@@ -253,6 +282,11 @@ function KeysTab({ st, sel, setSel, locked, run }: { st: WidgetState; sel: numbe
               pc={key.pc_action}
               describe={key.pc_action ? (key.pc_describe ?? '') : key.describe}
               elsewhere={key.describe}
+              warning={
+                st.widget_mode && !key.pc_action && !key.widget_can_do
+                  ? `While Click Widget handles the keys (PC actions or combos are set), this key's own action (${key.describe}) can't run. Give it a shortcut, media or pad action.`
+                  : undefined
+              }
               locked={locked}
               run={run}
               onPad={(a) => api.setKey(sel, a)}
@@ -373,6 +407,14 @@ const COMBOS: number[][] = [
 function CombosTab({ st, locked, run }: { st: WidgetState; locked: boolean; run: Run }) {
   const [open, setOpen] = useState<string | null>(null);
   const byKey = useMemo(() => new Map(st.combos.map((c) => [c.keys.join('+'), c])), [st.combos]);
+  const rows = useRef(new Map<string, HTMLElement>());
+  // Bring the opened combo to the top, so its whole picker is in view and reachable.
+  useEffect(() => {
+    if (!open) return;
+    const el = rows.current.get(open);
+    const id = requestAnimationFrame(() => el?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+    return () => cancelAnimationFrame(id);
+  }, [open]);
   return (
     <>
       <p className={s.intro}>
@@ -384,7 +426,14 @@ function CombosTab({ st, locked, run }: { st: WidgetState; locked: boolean; run:
         const c = byKey.get(id);
         const isOpen = open === id;
         return (
-          <section key={id} className={cx(s.section, s.comboRow)}>
+          <section
+            key={id}
+            className={cx(s.section, s.comboRow)}
+            ref={(el) => {
+              if (el) rows.current.set(id, el);
+              else rows.current.delete(id);
+            }}
+          >
             <button className={s.comboHead} onClick={() => setOpen(isOpen ? null : id)} aria-expanded={isOpen}>
               <span className={s.comboKeys}>
                 {[0, 1, 2].map((k) => (
@@ -392,7 +441,10 @@ function CombosTab({ st, locked, run }: { st: WidgetState; locked: boolean; run:
                 ))}
               </span>
               <span className={s.comboName}>{keys.map((k) => `K${k + 1}`).join(' + ')}</span>
-              <span className={cx(s.comboWhat, !c && s.muted)}>{c ? c.describe : 'Not set'}</span>
+              <span className={cx(s.comboWhat, !c && s.muted)} title={c?.describe}>
+                {c ? c.describe : 'Not set'}
+              </span>
+              <ChevronDown size={14} className={cx(s.chev, isOpen && s.chevUp)} />
             </button>
             {isOpen && (
               <ActionPicker

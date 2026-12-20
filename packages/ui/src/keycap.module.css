@@ -118,7 +118,14 @@ button.key {
   opacity: 0.7;
 }
 
+/* At most three lines, ending in "…": a long action name never runs off the key. */
 .label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  max-width: 100%;
+  overflow: hidden;
   font-weight: 700;
   letter-spacing: 0.02em;
   text-align: center;

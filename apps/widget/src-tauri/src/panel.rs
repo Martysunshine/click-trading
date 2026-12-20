@@ -1,4 +1,4 @@
-//! Where the panel lives on screen: pinned or a tray pop-up, and the pinned position.
+//! Where the panel lives on screen: pinned or a tray pop-up, the pinned position, and its size.
 //! Kept in its own file (`widget-panel.json`) because the window code owns it, not the worker.
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,25 @@ pub struct PanelPrefs {
     /// Top-left corner in physical pixels, remembered while pinned.
     pub x: Option<i32>,
     pub y: Option<i32>,
+    /// Size after the user resized the panel, in logical pixels (independent of display scaling).
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+/// The panel's default and smallest sizes, in logical pixels. Keep `tauri.conf.json` in step.
+pub const DEFAULT_SIZE: (u32, u32) = (400, 680);
+pub const MIN_SIZE: (u32, u32) = (360, 460);
+pub const MAX_WIDTH: u32 = 640;
+
+/// A size that fits the screen: at least the minimum, and never taller or wider than the
+/// monitor's usable area (so a panel sized on a big screen still fits a small one).
+pub fn fit(wanted: (u32, u32), screen: (u32, u32)) -> (u32, u32) {
+    let max_w = MAX_WIDTH.min(screen.0.saturating_sub(16)).max(MIN_SIZE.0);
+    let max_h = screen.1.saturating_sub(72).max(MIN_SIZE.1);
+    (
+        wanted.0.clamp(MIN_SIZE.0, max_w),
+        wanted.1.clamp(MIN_SIZE.1, max_h),
+    )
 }
 
 fn path() -> std::path::PathBuf {
@@ -33,5 +52,28 @@ impl PanelPrefs {
             path(),
             serde_json::to_string_pretty(self).unwrap_or_default(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_panel_always_fits_the_screen() {
+        // Roomy screen: the wanted size is kept.
+        assert_eq!(fit((400, 680), (1440, 900)), (400, 680));
+        // Short screen: the height shrinks to leave the taskbar free, never below the minimum.
+        assert_eq!(fit((400, 680), (1280, 600)), (400, 528));
+        assert_eq!(fit((400, 680), (800, 400)), (400, 460));
+        // Nonsense from an edited file is pulled back into range.
+        assert_eq!(fit((50, 5000), (1440, 900)), (360, 828));
+        assert_eq!(fit((5000, 700), (1440, 900)), (640, 700));
+    }
+
+    #[test]
+    fn older_panel_files_still_load() {
+        let p: PanelPrefs = serde_json::from_str(r#"{"pinned":true,"x":10,"y":20}"#).unwrap();
+        assert!(p.pinned && p.width.is_none() && p.height.is_none());
     }
 }

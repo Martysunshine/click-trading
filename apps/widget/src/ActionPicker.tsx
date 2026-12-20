@@ -3,9 +3,11 @@
  * computer; PC actions (Developer, Run) are performed by Click Widget on this PC.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { Ban, Keyboard, Lightbulb, Music2, Play, Shield, SquareTerminal, Zap } from 'lucide-react';
+import { Ban, ChevronRight, Keyboard, Lightbulb, Music2, Play, Shield, SquareTerminal, TriangleAlert, Zap } from 'lucide-react';
 import { Button, Chip, cx } from '@click/ui';
 import {
+  MODE_DEFAULT,
+  MODE_KEYBOARD,
   PAD_CONTROLS,
   api,
   chordFromEvent,
@@ -55,7 +57,7 @@ export function kindOf(pad: KeyAction | null, pc: PcAction | null): Kind {
     if (pc.kind === 'dev') return 'developer';
     if (pc.kind === 'run' || pc.kind === 'open') return 'run';
     if (pc.kind === 'media') return 'media';
-    if (pc.kind === 'brightness') return 'pad';
+    if (pc.kind === 'brightness' || pc.kind === 'pad_control') return 'pad';
     return 'shortcut';
   }
   if (!pad || isNothing(pad)) return 'nothing';
@@ -74,6 +76,8 @@ export function ActionPicker(props: {
   describe: string;
   /** Layer-0 action shown as "elsewhere" when a key has a PC action. */
   elsewhere?: string;
+  /** Shown when the key's own action cannot run while Click Widget handles the keys. */
+  warning?: string;
   locked: boolean;
   run: Run;
   onPad: (a: KeyAction) => Promise<unknown>;
@@ -91,6 +95,13 @@ export function ActionPicker(props: {
 
   return (
     <div className={s.picker}>
+      {props.warning && (
+        <p className={s.warnNote} role="alert">
+          <TriangleAlert size={13} />
+          <span>{props.warning}</span>
+        </p>
+      )}
+
       <div className={s.kinds}>
         {kinds.map(({ kind: k, label, icon: Icon, pc: isPc }) => (
           <button key={k} className={cx(s.kind, kind === k && s.kindOn)} disabled={locked} onClick={() => pick(k)}>
@@ -131,9 +142,11 @@ export function ActionPicker(props: {
 }
 
 function ShortcutEditor(props: Parameters<typeof ActionPicker>[0]) {
-  const { mode, locked, run } = props;
+  const { mode, pad, pc, locked, run } = props;
   const [recording, setRecording] = useState(false);
-  const current = props.describe;
+  // Only show the current action here when it really is a shortcut (not a tool or a command).
+  const isShortcut = pc ? pc.kind === 'keys' : mode === 'key' && !!pad && !isNothing(pad) && (pad.mode === MODE_KEYBOARD || pad.mode === MODE_DEFAULT);
+  const current = isShortcut ? props.describe : '';
   const apply = (text: string) =>
     run(async () => {
       const a = await api.parseShortcut(text);
@@ -158,7 +171,7 @@ function ShortcutEditor(props: Parameters<typeof ActionPicker>[0]) {
   return (
     <>
       <button className={cx(s.record, recording && s.recording)} disabled={locked} onClick={() => setRecording((r) => !r)}>
-        {recording ? 'Press the shortcut…' : current === 'nothing' || !current ? 'Click, then press a shortcut' : current}
+        {recording ? 'Press the shortcut…' : current || 'Click, then press a shortcut'}
       </button>
       <div className={s.chips}>
         {SHORTCUT_PRESETS.map(([name, chord]) => (
@@ -207,27 +220,40 @@ function DeveloperList({ pc, locked, run, onPc }: { pc: PcAction | null; locked:
     return [...m.entries()];
   }, [catalog]);
   const active = pc?.kind === 'dev' ? pc.id : null;
+  // One group open at a time keeps the list short; it starts on the group in use.
+  const [picked, setPicked] = useState<string | null>(null);
+  const activeGroup = catalog.find((p) => p.id === active)?.group;
+  const open = picked ?? activeGroup ?? groups[0]?.[0] ?? '';
   return (
     <div className={s.devList}>
-      {groups.map(([group, items]) => (
-        <div key={group} className={s.devGroup}>
-          <span className={s.devGroupName}>{group}</span>
-          {items.map((p) => (
-            <div key={p.id} className={cx(s.devRow, active === p.id && s.devRowOn)}>
-              <button className={s.devPick} disabled={locked} onClick={() => void run(() => onPc({ kind: 'dev', id: p.id }), `Set to ${p.label}`)} title={p.detail}>
-                <span>
-                  {p.label}
-                  {p.admin && <Shield size={11} className={s.adminIcon} aria-label="asks for administrator rights" />}
-                </span>
-                <small>{p.detail}</small>
-              </button>
-              <button className={s.tryBtn} onClick={() => void run(() => api.tryAction({ kind: 'dev', id: p.id }))} title="Try it now" aria-label={`Try ${p.label}`}>
-                <Play size={12} />
-              </button>
-            </div>
-          ))}
-        </div>
-      ))}
+      {groups.map(([group, items]) => {
+        const isOpen = open === group;
+        const chosen = items.find((p) => p.id === active);
+        return (
+          <div key={group} className={s.devGroup}>
+            <button className={s.devGroupHead} onClick={() => setPicked(isOpen ? '' : group)} aria-expanded={isOpen}>
+              <ChevronRight size={13} className={cx(s.chev, isOpen && s.chevOpen)} />
+              <span>{group}</span>
+              <small className={cx(chosen && s.devGroupSel)}>{chosen ? chosen.label : items.length}</small>
+            </button>
+            {isOpen &&
+              items.map((p) => (
+                <div key={p.id} className={cx(s.devRow, active === p.id && s.devRowOn)}>
+                  <button className={s.devPick} disabled={locked} onClick={() => void run(() => onPc({ kind: 'dev', id: p.id }), `Set to ${p.label}`)} title={p.detail}>
+                    <span>
+                      {p.label}
+                      {p.admin && <Shield size={11} className={s.adminIcon} aria-label="asks for administrator rights" />}
+                    </span>
+                    <small>{p.detail}</small>
+                  </button>
+                  <button className={s.tryBtn} onClick={() => void run(() => api.tryAction({ kind: 'dev', id: p.id }))} title="Try it now" aria-label={`Try ${p.label}`}>
+                    <Play size={12} />
+                  </button>
+                </div>
+              ))}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -248,7 +274,7 @@ function RunEditor({ pc, locked, run, onPc }: { pc: PcAction | null; locked: boo
           Command
         </button>
         <button className={cx(s.runTab, what === 'open' && s.runTabOn)} onClick={() => setWhat('open')}>
-          Open program / folder / link
+          Open app / folder / link
         </button>
       </div>
       {what === 'command' ? (

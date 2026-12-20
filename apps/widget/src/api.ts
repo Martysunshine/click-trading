@@ -44,7 +44,8 @@ export type PcAction =
   | { kind: 'dev'; id: string }
   | { kind: 'run'; command: string; admin: boolean; keep_open: boolean }
   | { kind: 'open'; target: string }
-  | { kind: 'brightness'; step: number };
+  | { kind: 'brightness'; step: number }
+  | { kind: 'pad_control'; op: number };
 
 export interface DevPreset {
   id: string;
@@ -58,12 +59,22 @@ export interface PanelPrefs {
   pinned: boolean;
   x: number | null;
   y: number | null;
+  width: number | null;
+  height: number | null;
 }
 
 export interface WidgetState {
   connected: boolean;
   device: { name: string; serial_tail: string; model_code: number; firmware: number; layers: number } | null;
-  keys: { index: number; action: KeyAction; describe: string; pc_action: PcAction | null; pc_describe: string | null }[];
+  keys: {
+    index: number;
+    action: KeyAction;
+    describe: string;
+    pc_action: PcAction | null;
+    pc_describe: string | null;
+    /** Click Widget can do the key's own pad action while it handles the keys. */
+    widget_can_do: boolean;
+  }[];
   leds: { index: number; action: LedAction; shown: Rgb }[];
   combos: { keys: number[]; action: PcAction; describe: string }[];
   brightness: number;

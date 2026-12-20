@@ -5,8 +5,10 @@
 //! These need Click Widget running. Anything the pad can do by itself stays on the pad, so it
 //! also works on other computers.
 
+use std::sync::Mutex;
+
 use clicker::keycodes;
-use clicker::model::KeyAction;
+use clicker::model::{KeyAction, LedAction, LedEffect};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +32,9 @@ pub enum PcAction {
     Open { target: String },
     /// Make the pad's lights brighter (+) or dimmer (−), in percent.
     Brightness { step: i8 },
+    /// One of the pad's own light controls (`KeyAction::OP_*`: brightness, lights on/off, next
+    /// effect, effect speed), done by Click Widget while it handles the keys.
+    PadControl { op: u8 },
 }
 
 /// What performing an action needs from the caller.
@@ -37,7 +42,22 @@ pub enum Outcome {
     Done,
     /// The worker owns the pad, so it applies brightness changes itself.
     Brightness(i8),
+    /// A pad light control (`KeyAction::OP_*`), likewise applied by the worker.
+    Pad(u8),
 }
+
+/// The pad's light controls Click Widget can do itself (the rest, like restarting the pad or
+/// switching its profile, only make sense done by the pad).
+const PAD_CONTROLS: &[u8] = &[
+    KeyAction::OP_LIGHTS_ON,
+    KeyAction::OP_LIGHTS_OFF,
+    KeyAction::OP_LIGHTS_TOGGLE,
+    KeyAction::OP_BRIGHTNESS_DOWN,
+    KeyAction::OP_BRIGHTNESS_UP,
+    KeyAction::OP_SPEED_DOWN,
+    KeyAction::OP_SPEED_UP,
+    KeyAction::OP_EFFECT_NEXT,
+];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DevPreset {
@@ -322,6 +342,7 @@ pub fn describe(a: &PcAction) -> String {
                 "Brightness down".into()
             }
         }
+        PcAction::PadControl { op } => KeyAction::control_name(*op),
     }
 }
 
@@ -339,13 +360,92 @@ pub fn from_key_action(k: &KeyAction) -> Option<PcAction> {
             keys: v[1..].iter().copied().filter(|&c| c != 0).collect(),
         }),
         KeyAction::MODE_MEDIA => Some(PcAction::Media { code: v[0] }),
-        KeyAction::MODE_CONTROL => match v[0] {
-            KeyAction::OP_BRIGHTNESS_UP => Some(PcAction::Brightness { step: 20 }),
-            KeyAction::OP_BRIGHTNESS_DOWN => Some(PcAction::Brightness { step: -20 }),
-            KeyAction::OP_LIGHTS_TOGGLE => Some(PcAction::Brightness { step: 0 }),
-            _ => None,
-        },
+        KeyAction::MODE_CONTROL if PAD_CONTROLS.contains(&v[0]) => {
+            Some(PcAction::PadControl { op: v[0] })
+        }
         _ => None,
+    }
+}
+
+/// Can Click Widget do this key's own pad action while it handles the keys? (Doing nothing
+/// counts as yes.) Mouse, tap/hold and layer actions it cannot; the panel warns about those.
+pub fn widget_can_do(k: &KeyAction) -> bool {
+    *k == KeyAction::none() || from_key_action(k).is_some()
+}
+
+/// The light effects the pad's "next light effect" control cycles through.
+pub fn next_effect(e: LedEffect) -> LedEffect {
+    match e {
+        LedEffect::Static => LedEffect::Breathing,
+        LedEffect::Breathing => LedEffect::Blink,
+        _ => LedEffect::Static,
+    }
+}
+
+/// A light with another effect, keeping its colour, speed and press behaviour. Timing matches
+/// what the panel sets for each effect.
+pub fn with_effect(mut a: LedAction, e: LedEffect) -> LedAction {
+    let speed = a.speed();
+    a.set(e, speed);
+    match e {
+        LedEffect::Breathing => (a.on_time, a.off_time) = (60, 60),
+        LedEffect::Blink => (a.on_time, a.off_time) = (15, 15),
+        _ => {}
+    }
+    a
+}
+
+/// A light one speed step faster or slower (the firmware stores 0 = fastest .. 3 = slowest).
+pub fn with_speed_step(mut a: LedAction, faster: bool) -> LedAction {
+    let speed = a.speed();
+    let next = if faster {
+        speed.saturating_sub(1)
+    } else {
+        (speed + 1).min(3)
+    };
+    a.set(a.effect(), next);
+    a
+}
+
+/// Does holding the key repeat this action, as it would on a keyboard? Typing does (except
+/// Windows-key shortcuts, which are system commands), volume and brightness steps do; anything
+/// that opens or runs something never repeats.
+pub fn repeats(a: &PcAction) -> bool {
+    match a {
+        PcAction::Keys { modifiers, keys } => {
+            !keys.is_empty() && modifiers & (keycodes::MOD_LGUI | keycodes::MOD_RGUI) == 0
+        }
+        PcAction::Media { code } => matches!(code, 0x0A | 0x0B), // volume up / down
+        PcAction::Brightness { step } => *step != 0,
+        PcAction::PadControl { op } => matches!(
+            *op,
+            KeyAction::OP_BRIGHTNESS_UP
+                | KeyAction::OP_BRIGHTNESS_DOWN
+                | KeyAction::OP_SPEED_UP
+                | KeyAction::OP_SPEED_DOWN
+        ),
+        PcAction::Dev { .. } | PcAction::Run { .. } | PcAction::Open { .. } => false,
+    }
+}
+
+/// Launches happen on their own thread; a failure is left here for the worker to show.
+static LAUNCH_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn take_launch_error() -> Option<String> {
+    LAUNCH_ERROR.lock().ok()?.take()
+}
+
+/// Why Windows did not start something, in plain words. `None`: nothing worth reporting
+/// (code 5 on an administrator launch is the user answering "No" to the Windows prompt).
+fn launch_problem(file: &str, code: isize, admin: bool) -> Option<String> {
+    match code {
+        5 if admin => None,
+        2 | 3 => Some(format!(
+            "Windows cannot find \"{file}\". Check the name or path."
+        )),
+        5 => Some(format!("Windows refused to start \"{file}\".")),
+        31 => Some(format!("No program is set up to open \"{file}\".")),
+        n => Some(format!("Windows could not start \"{file}\" (code {n}).")),
     }
 }
 
@@ -353,6 +453,7 @@ pub fn from_key_action(k: &KeyAction) -> Option<PcAction> {
 pub fn perform(a: &PcAction) -> Result<Outcome, String> {
     match a {
         PcAction::Brightness { step } => Ok(Outcome::Brightness(*step)),
+        PcAction::PadControl { op } => Ok(Outcome::Pad(*op)),
         PcAction::Keys { modifiers, keys } => {
             win::send_chord(*modifiers, keys)?;
             Ok(Outcome::Done)
@@ -416,9 +517,17 @@ fn spawn_launch(
     fallback: Option<(String, String)>,
 ) {
     std::thread::spawn(move || {
-        if win::shell_execute(&file, &params, admin, show).is_err() {
+        let mut result = win::shell_execute(&file, &params, admin, show);
+        if result.is_err() {
             if let Some((f, p)) = fallback {
-                let _ = win::shell_execute(&f, &p, admin, show);
+                result = win::shell_execute(&f, &p, admin, show);
+            }
+        }
+        if let Err(code) = result {
+            if let Some(problem) = launch_problem(&file, code, admin) {
+                if let Ok(mut slot) = LAUNCH_ERROR.lock() {
+                    *slot = Some(problem);
+                }
             }
         }
     });
@@ -495,6 +604,15 @@ pub fn usage_to_vk(u: u8) -> Option<(u16, bool)> {
         0x51 => (0x28, true),                             // Down
         0x52 => (0x26, true),                             // Up
         0x53 => (0x90, true),                             // Num Lock
+        0x54 => (0x6F, true),                             // keypad /
+        0x55 => (0x6A, false),                            // keypad *
+        0x56 => (0x6D, false),                            // keypad -
+        0x57 => (0x6B, false),                            // keypad +
+        0x58 => (0x0D, true),                             // keypad Enter
+        0x59..=0x61 => (0x61 + (u - 0x59) as u16, false), // keypad 1-9
+        0x62 => (0x60, false),                            // keypad 0
+        0x63 => (0x6E, false),                            // keypad .
+        0x32 | 0x64 => (0xE2, false),                     // the extra key on non-US keyboards
         0x65 => (0x5D, true),                             // Menu
         0x68..=0x73 => (0x7C + (u - 0x68) as u16, false), // F13-F24
         _ => return None,
@@ -568,7 +686,12 @@ mod win {
 
     pub fn send_chord(modifiers: u8, keys: &[u8]) -> Result<(), String> {
         let mods = modifier_vks(modifiers);
-        let main: Vec<(u16, bool)> = keys.iter().filter_map(|&u| usage_to_vk(u)).collect();
+        // Never type half a shortcut: a key this PC cannot simulate is a failure, not a skip.
+        let main: Vec<(u16, bool)> = keys
+            .iter()
+            .map(|&u| usage_to_vk(u).ok_or(u))
+            .collect::<Result<_, u8>>()
+            .map_err(|u| format!("Click Widget cannot type key code 0x{u:02X} on this PC"))?;
         if mods.is_empty() && main.is_empty() {
             return Ok(());
         }
@@ -589,7 +712,9 @@ mod win {
     }
 
     /// `ShellExecuteW`: the "runas" verb shows the UAC prompt for administrator rights.
-    pub fn shell_execute(file: &str, params: &str, admin: bool, show: bool) -> Result<(), String> {
+    /// The error is Windows' code: 2/3 not found, 5 refused (or the UAC prompt declined), 31 no
+    /// program for this file type.
+    pub fn shell_execute(file: &str, params: &str, admin: bool, show: bool) -> Result<(), isize> {
         let verb = wide(if admin { "runas" } else { "open" });
         let file_w = wide(file);
         let params_w = wide(params);
@@ -611,10 +736,7 @@ mod win {
         if r as isize > 32 {
             Ok(())
         } else {
-            Err(format!(
-                "Windows could not start {file} (code {})",
-                r as isize
-            ))
+            Err(r as isize)
         }
     }
 }
@@ -627,8 +749,8 @@ mod win {
     pub fn tap_vk(_vk: u16) -> Result<(), String> {
         Err("only on Windows".into())
     }
-    pub fn shell_execute(_f: &str, _p: &str, _a: bool, _s: bool) -> Result<(), String> {
-        Err("only on Windows".into())
+    pub fn shell_execute(_f: &str, _p: &str, _a: bool, _s: bool) -> Result<(), isize> {
+        Err(0)
     }
 }
 
@@ -666,14 +788,105 @@ mod tests {
             from_key_action(&KeyAction::media(0x0A)),
             Some(PcAction::Media { code: 0x0A })
         );
+        // Every light control the panel offers is done by Click Widget too.
+        for op in [
+            KeyAction::OP_BRIGHTNESS_UP,
+            KeyAction::OP_BRIGHTNESS_DOWN,
+            KeyAction::OP_LIGHTS_TOGGLE,
+            KeyAction::OP_EFFECT_NEXT,
+        ] {
+            assert_eq!(
+                from_key_action(&KeyAction::control(op)),
+                Some(PcAction::PadControl { op })
+            );
+        }
+        // Restarting the pad is left to the pad; mouse and tap/hold cannot be done by the PC.
+        assert_eq!(from_key_action(&KeyAction::control(0x00)), None);
+        let mouse = KeyAction {
+            mode: KeyAction::MODE_MOUSE,
+            reserved: [0; 3],
+            val: [1, 0, 0, 0],
+        };
+        let tap_hold = KeyAction {
+            mode: KeyAction::MODE_TAP_HOLD,
+            ..mouse
+        };
+        assert!(!widget_can_do(&mouse) && !widget_can_do(&tap_hold));
+        assert!(widget_can_do(&KeyAction::none()) && widget_can_do(&copy));
+    }
+
+    #[test]
+    fn next_light_effect_cycles_and_keeps_the_colour() {
+        let mut a = LedAction {
+            mode: 0,
+            event: 1,
+            on_time: 0,
+            off_time: 0,
+            color: clicker::model::Rgb::new(10, 20, 30),
+            color_table: 0,
+        };
+        a.set(LedEffect::Static, 2);
+        let b = with_effect(a, next_effect(a.effect()));
+        assert_eq!(b.effect(), LedEffect::Breathing);
+        assert_eq!((b.on_time, b.off_time, b.speed()), (60, 60, 2));
+        assert_eq!((b.color, b.event), (a.color, a.event));
+        let c = with_effect(b, next_effect(b.effect()));
+        assert_eq!(c.effect(), LedEffect::Blink);
+        assert_eq!(next_effect(c.effect()), LedEffect::Static);
+        assert_eq!(next_effect(LedEffect::Gradient), LedEffect::Static);
+        // Speed steps stop at the ends.
+        assert_eq!(with_speed_step(b, true).speed(), 1);
+        assert_eq!(with_speed_step(with_speed_step(b, false), false).speed(), 3);
         assert_eq!(
-            from_key_action(&KeyAction::control(KeyAction::OP_BRIGHTNESS_UP)),
-            Some(PcAction::Brightness { step: 20 })
+            with_speed_step(with_effect(b, LedEffect::Blink), true).effect(),
+            LedEffect::Blink
         );
     }
 
     #[test]
+    fn only_keyboard_like_actions_repeat_when_held() {
+        let keys = |modifiers, k: u8| PcAction::Keys {
+            modifiers,
+            keys: vec![k],
+        };
+        assert!(repeats(&keys(keycodes::MOD_LCTRL, 0x1D))); // Ctrl+Z
+        assert!(!repeats(&keys(keycodes::MOD_LGUI, 0x0F))); // Win+L
+        assert!(repeats(&PcAction::Media { code: 0x0A })); // volume up
+        assert!(!repeats(&PcAction::Media { code: 0x0C })); // play / pause
+        assert!(repeats(&PcAction::Brightness { step: -20 }));
+        assert!(!repeats(&PcAction::Brightness { step: 0 })); // lights on/off
+        assert!(repeats(&PcAction::PadControl {
+            op: KeyAction::OP_BRIGHTNESS_UP
+        }));
+        assert!(!repeats(&PcAction::PadControl {
+            op: KeyAction::OP_EFFECT_NEXT
+        }));
+        assert!(!repeats(&PcAction::Dev {
+            id: "terminal_admin".into()
+        }));
+        assert!(!repeats(&PcAction::Run {
+            command: "git pull".into(),
+            admin: false,
+            keep_open: true
+        }));
+    }
+
+    #[test]
+    fn launch_failures_are_explained_and_a_declined_prompt_is_not_an_error() {
+        assert_eq!(launch_problem("wt.exe", 5, true), None);
+        assert!(launch_problem("nope.exe", 2, false)
+            .unwrap()
+            .contains("cannot find"));
+        assert!(launch_problem("x.zzz", 31, false)
+            .unwrap()
+            .contains("No program"));
+        assert!(launch_problem("x", 8, true).unwrap().contains("code 8"));
+    }
+
+    #[test]
     fn key_mapping_covers_letters_digits_and_function_keys() {
+        assert_eq!(usage_to_vk(0x59), Some((0x61, false))); // keypad 1
+        assert_eq!(usage_to_vk(0x62), Some((0x60, false))); // keypad 0
         assert_eq!(usage_to_vk(0x06), Some((0x43, false))); // C
         assert_eq!(usage_to_vk(0x27), Some((0x30, false))); // 0
         assert_eq!(usage_to_vk(0x45), Some((0x7B, false))); // F12
@@ -704,6 +917,7 @@ mod tests {
                 keys: vec![0x29],
             },
             PcAction::Brightness { step: -20 },
+            PcAction::PadControl { op: 0x14 },
         ] {
             let s = serde_json::to_string(&a).unwrap();
             assert_eq!(serde_json::from_str::<PcAction>(&s).unwrap(), a);
