@@ -1,190 +1,304 @@
 <p align="center">
-  <img src="docs/media/hero.png" width="100%" alt="Click Trading by Red Orca: a three-key clicker glowing green, red and white on a trading desk">
+  <img src="docs/media/hero.png" width="100%" alt="Click Trading by Red Orca: hardware-driven paper trading for Windows. A three-key clicker with BUY, SELL and FLAT keys glowing green, red and white in front of a trading chart">
 </p>
 
 <p align="center">
-  <b>Click Trading</b> turns a tiny three-key macro pad into a one-handed <b>paper-trading</b> desk,
-  with live prices, live P&amp;L and lights that tell you exactly where you stand.<br>
-  When the trading's done, <b>Click Widget</b> gives the same three keys a day job.
+  <b>Real-time trading, one click at a time.</b><br>
+  A Windows trading desk with a Rust engine that turns a three-key USB macro pad into one-press order entry,<br>
+  live P&amp;L and status lights, plus a companion tray app that configures the pad.
 </p>
 
 <p align="center">
-  <b>3</b> keys &nbsp;·&nbsp; <b>3</b> lights &nbsp;·&nbsp; <b>0</b> real dollars
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-RedOrca%20Noncommercial%201.0.0-C1121F?style=flat-square" alt="License: RedOrca Noncommercial 1.0.0"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=flat-square" alt="Platform: Windows 10 | 11">
+  <img src="https://img.shields.io/badge/Rust-1.99-B7410E?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.99">
+  <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2">
+  <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19">
+  <img src="https://img.shields.io/badge/TypeScript-7-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript 7">
 </p>
 
 <p align="center">
-  <sub>
-    <a href="#meet-the-clicker">Meet the clicker</a> &nbsp;·&nbsp;
-    <a href="#the-desk">The desk</a> &nbsp;·&nbsp;
-    <a href="#how-a-trade-feels">How a trade feels</a> &nbsp;·&nbsp;
-    <a href="#the-lights-decoded">The lights</a> &nbsp;·&nbsp;
-    <a href="#after-the-closing-bell">Click Widget</a> &nbsp;·&nbsp;
-    <a href="#is-this-real-money">Real money?</a> &nbsp;·&nbsp;
-    <a href="#get-it-running">Get it running</a>
-  </sub>
+  <a href="#overview">Overview</a> &nbsp;·&nbsp;
+  <a href="#from-click-to-fill">Click to fill</a> &nbsp;·&nbsp;
+  <a href="#features">Features</a> &nbsp;·&nbsp;
+  <a href="#screenshots">Screenshots</a> &nbsp;·&nbsp;
+  <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
+  <a href="#why-rust">Why Rust</a> &nbsp;·&nbsp;
+  <a href="#safety-model">Safety</a> &nbsp;·&nbsp;
+  <a href="#getting-started">Getting started</a> &nbsp;·&nbsp;
+  <a href="#part-of-a-larger-trading-initiative">The initiative</a> &nbsp;·&nbsp;
+  <a href="#roadmap">Roadmap</a>
 </p>
 
 <br>
 
-## Meet the clicker
+## Overview
+
+**Click Trading turns real-time order entry into a single physical click.** Three keys, **BUY**, **SELL** and **FLAT**, are wired straight into a Rust trading engine. One press is one order: sized, risk-checked and on its way in a single step. The light under every key shows the state of the desk before you press: safe, armed, long, short, order working, filled or rejected. Your eyes stay on the chart and your hand stays on the keys.
+
+Under the hood the desk streams live quotes, trades and minute bars, marks your position to market on every update, and executes against Alpaca's paper-trading API or a built-in simulator. It is built for traders who want to drill execution and test intraday ideas on real market data without risking money, and for engineers interested in a Rust and Tauri desktop app that drives real USB hardware in real time.
+
+The repository contains two apps:
+
+- **Click Trading**, the trading desk: a Rust core and a React UI in a Tauri 2 shell.
+- **Click Widget**, a system-tray app that owns the pad. It maps the keys and lights for everyday use and hands the keys to Click Trading while the desk is open.
+
+> [!IMPORTANT]
+> **Paper trading only.** Click Trading connects to Alpaca's paper-trading API (real market data, simulated fills) or to its built-in simulator, which needs no account. There is no live mode and no setting that enables one. Nothing in this repository is financial advice.
+
+## Demo
 
 <p align="center">
   <a href="docs/media/clicker.mp4"><img src="docs/media/clicker.gif" width="720" alt="A finger presses the green BUY key on the clicker and a ring of green light ripples across the desk"></a>
   <br>
-  <sub>Tap the clip for the <a href="docs/media/clicker.mp4">full-quality video</a>. The pictures are renders with dressed-up keycaps: the real pad's keys are blank. The lights are very real.</sub>
+  <sub>Click the animation for the <a href="docs/media/clicker.mp4">full-quality video</a>. Product images in this README are renders with labelled keycaps; the real pad has blank keycaps.</sub>
 </p>
 
-It's a three-key USB macro pad with a light under every key (a SayoDevice 1x3P, if you're shopping). Out of the box it knows exactly three tricks: cut, copy and paste. We taught it to trade.
+## From click to fill
 
-| | Key | Personality |
+What happens between your finger and the fill:
+
+1. **Press.** Click Widget reads the key over the pad's vendor HID interface and forwards it to Click Trading through a local named pipe. While the desk holds the pad, the key types nothing anywhere else.
+2. **Decide.** The desk's actor takes user input on a priority channel, ahead of market data. A pure, unit-tested planner sizes the order and applies every rule: armed state, per-order and per-position caps, quote age, spread, the daily loss limit and the never-flip rule.
+3. **Send.** The order goes to Alpaca's paper REST API, or to the simulator, with a deterministic client order id, so a retry can never create a duplicate.
+4. **Confirm.** The fill arrives on the order-updates stream. The keys flash once, the position card and P&L update, and the journal records the press, the order, the fill and the market at the moment you pressed.
+5. **Watch.** Quotes, trades and minute bars keep streaming over WebSockets. Unrealized P&L is re-marked to the quote midpoint on every update, and the screen refreshes up to ten times a second, and at once after anything you do.
+
+## Features
+
+### Click Trading
+
+| Pad key | Keyboard | Action |
 |:-:|:-:|:--|
-| 🟢 | <kbd>BUY</kbd><br><sub>K1</sub> | **The optimist.** Buys your size. Short? It buys back, but never past flat. |
-| 🔴 | <kbd>SELL</kbd><br><sub>K2</sub> | **The skeptic.** Sells your size. Long? It sells, but never past flat. Flat? It opens a short. |
-| ⚪ | <kbd>FLAT</kbd><br><sub>K3</sub> | **The adult in the room.** Cancels your working orders and closes the position at market. Glows white when you're flat, green when you're long, red when you're short. |
+| <kbd>BUY</kbd> | <kbd>Alt</kbd>+<kbd>B</kbd> | Buys the size per press. When short, buys back up to the short and never past flat. |
+| <kbd>SELL</kbd> | <kbd>Alt</kbd>+<kbd>S</kbd> | Sells the size per press. When long, sells down to flat at most; when flat, opens a short. |
+| <kbd>FLAT</kbd> | <kbd>Alt</kbd>+<kbd>F</kbd> | Cancels working orders in the symbol and closes the position at market. |
+| | <kbd>Esc</kbd> | Makes the desk safe. |
 
-**One press never flips you.** Long 5 shares with a size of 10? SELL sells 5 and parks you at flat. Going short takes a second, deliberate press.
+- **One press never flips a position.** From long 5 with a size of 10, SELL sells 5 and stops at flat. Going short takes a second press.
+- **Live P&L.** Unrealized P&L is re-marked to the quote midpoint on every update and drives equity, today's P&L, the positions tab and the FLAT key's caption (`close 5 · +$12.30`). Session P&L shows what closing fills have realized since the desk connected, and every closing fill's notification shows what that trade made.
+- **Streaming chart.** Candlesticks at 1m, 5m, 15m, 1h and 1D, with your entry price and working orders drawn on the chart.
+- **Watchlist and symbol search.** Press <kbd>/</kbd> and type `AAPL` or `BTC/USD`. US stocks trade in the pre-market, regular and after-hours sessions; crypto trades around the clock.
+- **Size per press** in shares (units for crypto) or dollars, with presets on <kbd>Alt</kbd>+<kbd>1</kbd> to <kbd>5</kbd> or a custom value.
+- **Two venues.** The built-in simulator (no account, $100,000 starting balance, a market that never closes) or Alpaca paper (real market data, simulated fills).
+- **Journal and export.** Every press (refused ones included), order, broker update and fill is written to a local SQLite journal. Export produces a CSV of orders and a JSONL of all events.
+- **Remappable keys.** Drag an on-screen key onto another and the physical keys swap with it. Hover over a key to change its action or its colour.
+- **No pad required.** The on-screen keys and the keyboard shortcuts do everything the pad does.
 
-**Make it yours.** Drag a key on screen onto another and the physical keys swap too. Hover over one to give it a different job or paint it any colour you like.
+### Click Widget
 
-## The desk
+Each key gets its own action, and the four combinations (K1+K2, K2+K3, K1+K3 and all three) can each have another: up to seven actions from three keys.
 
-The clicker does the pressing. Click Trading does the worrying.
+| Action type | Examples | Works on any computer |
+|:--|:--|:--|
+| Shortcut | Copy, paste, undo, lock the PC, snip, clipboard history, emoji panel, F13–F15, any recorded shortcut | Yes, saved to the pad |
+| Media | Volume, play/pause, next track, calculator, browser keys | Yes, saved to the pad |
+| Pad control | Brightness up/down, lights on/off, next light effect | Yes, run by the pad |
+| Developer | Terminal, PowerShell or Command Prompt (admin variants included), Claude Code, Task Manager, Device Manager, Services, Event Viewer, environment variables, hosts file, flush DNS, VS Code, restart Explorer | Needs Click Widget |
+| Run | Your own command (optionally as administrator), or any program, folder or link | Needs Click Widget |
+| Combos, quick lock | Two- and three-key combos; the lock gesture | Needs Click Widget |
+
+- **Combos.** Keys pressed within 100 ms of each other run the combo set for them; two keys with no combo each do their own action. A key that belongs to no combo acts the moment you press it, and a quick tap on a combo key acts as soon as you let go.
+- **Lights.** A colour per key; Steady, Breathe or Blink; light up or go dark on press; effect speed; and one brightness slider for all three keys.
+- **Live edits, explicit saves.** Changes reach the pad instantly but stay in its RAM until you press **Save to pad**. **Revert**, or unplugging the pad, undoes them.
+- **Profiles and backups.** Profiles store named setups on this PC (keys, lights, brightness, PC actions, combos). Backups snapshot the whole pad, and the first time Click Widget sees a pad it backs it up automatically.
+- **Try before you assign.** Every Developer and Run action has a **Try** button.
+- **A panel that fits your desk.** Open it from the tray, pin it, drag it anywhere and resize it from any edge. Position and size are remembered.
+- **Settings.** Start with Windows, open when the pad is plugged in, light or dark theme, trading-light brightness and quick lock.
+
+#### Quick lock
+
+Press all three keys together, twice in a row, and the clicker locks: its keys do nothing and its lights turn off. Do it again to unlock.
+
+- "Together" means within 100 ms, and the second press has to follow within 0.9 s.
+- Unlocking restores everything as it was, including Click Trading's keys and lights if the desk had the pad.
+- The lock button in the panel header and **Lock / unlock the clicker** in the tray menu do the same.
+- Locking makes the trading desk safe, and pressing several keys at once never trades.
+- Unplugging the pad or restarting Click Widget always unlocks it.
+- On by default (**Settings → Quick lock**). With it on, Click Widget reads every press itself; actions only the pad can perform, such as screen brightness, stay on the pad.
+
+## Screenshots
 
 <p align="center">
-  <img src="docs/media/trading-desk.png" width="100%" alt="Click Trading armed and long in the simulator, with a live chart, a watchlist and rolling P&amp;L">
+  <img src="docs/media/trading-desk.png" width="100%" alt="Click Trading armed and long NVDA in the simulator: watchlist, streaming candlestick chart with the entry line, live position P&amp;L, on-screen BUY, SELL and FLAT keys, size presets and the activity log">
   <br>
-  <sub>Armed, long, and trying to look casual about it.</sub>
+  <sub><b>Click Trading</b>, armed and long on simulator data: watchlist, streaming 1-minute chart with the entry line, live position P&amp;L, on-screen keys whose captions show what a press will do, size presets and the activity log.</sub>
 </p>
 
 <p align="center">
   <img src="docs/media/trading-safe.png" width="49%" alt="The desk in SAFE mode, every key dim amber">
   <img src="docs/media/trading-short.png" width="49%" alt="The desk holding a short position, the FLAT key glowing red">
   <br>
-  <sub><b>Left:</b> SAFE, and the keys are napping. &nbsp;&nbsp; <b>Right:</b> short, and FLAT has turned red to match.</sub>
+  <sub><b>Left:</b> SAFE, every key dim amber and inactive. &nbsp; <b>Right:</b> armed and short, with the FLAT key red to match. Both on simulator data.</sub>
 </p>
-
-- **P&L that rolls like an odometer**, updating with every price change.
-- **A streaming candlestick chart** from 1 minute to 1 day, with your entry price and open orders drawn right on it.
-- **Watchlist and search.** Press <kbd>/</kbd> and type `AAPL` or `BTC/USD`. Stocks and crypto. Yes, the simulator has DOGE.
-- **Size per press** in shares or dollars, with presets on <kbd>Alt</kbd>+<kbd>1</kbd> to <kbd>5</kbd>.
-- **Two venues.** The built-in **simulator** (no account, $100,000 of pretend money, a market that never closes) or **Alpaca paper** (real market data, pretend money).
-
-## How a trade feels
-
-<p align="center">
-  <img src="docs/media/arming.gif" width="640" alt="The clicker wakes up: dim amber, then green, red and white, then the FLAT key turns green, and back again">
-  <br>
-  <sub>Safe → armed → long → flat → safe. The whole story, in three lights.</sub>
-</p>
-
-| The clicker | What's happening |
-|:-:|:--|
-| 🟠&nbsp;🟠&nbsp;🟠 | **Safe.** Click Trading opens harmless. Dim amber means the keys do nothing at all. |
-| 🟢&nbsp;🔴&nbsp;⚪ | **Armed.** You click the switch on screen and it glows red. From now on a press sends an order. A paper one, but still. |
-| 🟢&nbsp;🔴&nbsp;⚪<br><sub>breathing</sub> | **You press BUY.** The lights breathe while the order is working. |
-| ⚪&nbsp;⚪&nbsp;⚪<br><sub>one flash</sub> | **Filled.** A white flash, a toast that says `Bought 5 AAPL @ 232.41`, and your P&L starts to roll. |
-| 🟢&nbsp;🔴&nbsp;🟢 | **Long.** FLAT turns green to show which way you're leaning, and its caption keeps score: `close 5 · +$7.45`. |
-| 🟢&nbsp;🔴&nbsp;⚪ | **You press FLAT.** Orders cancelled, position closed, profit (or lesson) banked: `Sold 5 AAPL @ 233.89 · +$7.40 realized`. |
-| 🟠&nbsp;🟠&nbsp;🟠 | **You wander off to check the group chat.** The desk notices it lost focus and makes itself safe. |
-
-### The desk has trust issues (on purpose)
-
-It makes itself **SAFE** the moment:
-
-- the window loses focus (group chat, we know),
-- you go idle for 15 minutes (sandwich, we assume),
-- market data drops out for 4 seconds,
-- you hit the daily loss limit (the market won this round),
-- you switch symbol or venue, or give a key a new job,
-- an order's outcome is unknown. It never sends it twice; it asks the broker and writes down what really happened.
-
-It also won't open a trade on a stale quote or a silly-wide spread, caps every order, and ignores key auto-repeat, so a held key is one order, not forty. While it has the pad, the keys type nothing anywhere else: a panicked BUY can't end up in your email. The limits live in **Settings → Risk limits**.
-
-## The lights, decoded
-
-<p align="center">
-  <img src="docs/media/lights.png" width="100%" alt="Six photos of the clicker, one per state: safe amber, armed green-red-white, long, short, rejected all red, and lights out">
-</p>
-
-<details>
-<summary>Prefer it as a table?</summary>
-
-<br>
-
-| The clicker | Means |
-|:-:|:--|
-| 🟠&nbsp;🟠&nbsp;🟠 <sub>dim</sub> | Safe. The keys do nothing. |
-| 🟢&nbsp;🔴&nbsp;⚪ | Armed and flat: buy, sell, flatten. |
-| 🟢&nbsp;🔴&nbsp;🟢 | Armed and long. |
-| 🟢&nbsp;🔴&nbsp;🔴 | Armed and short. |
-| <sub>breathing</sub> | An order is working. |
-| ⚪&nbsp;⚪&nbsp;⚪ <sub>one flash</sub> | Filled. |
-| 🔴&nbsp;🔴&nbsp;🔴 <sub>fast blink</sub> | Refused by the desk or rejected by the broker. |
-| ⚫&nbsp;⚫&nbsp;⚫ | Armed, but the prices have gone stale. Hands off. |
-
-Picked your own colours in the hover menu? Yours win while the desk is armed. The keys on screen always show exactly what the pad shows.
-
-</details>
-
-## After the closing bell
-
-Close Click Trading and the clicker clocks in for its day job. **Click Widget** lives in your system tray and decides what each key does and how it lights up.
 
 <p align="center">
   <img src="docs/media/widget.png" width="640" alt="Click Widget: choosing what a key does on the left, combos for pressing keys together on the right">
   <br>
-  <sub>Keys on the left, combos on the right. Pin the panel, drag it anywhere, stretch it from any edge.</sub>
+  <sub><b>Click Widget</b>: per-key actions and lights on the left, combos on the right.</sub>
 </p>
-
-**Three keys, seven jobs.** Each key does one thing, and pressing two of them (or all three) together does four more.
 
 <p align="center">
   <a href="docs/media/combo.mp4"><img src="docs/media/combo.gif" width="560" alt="Two fingers press SELL and FLAT together and all three keys flash violet"></a>
   <br>
-  <sub>A combo: two keys, one press, one extra job.</sub>
+  <sub>A two-key combo: the second and third keys pressed together run their own action (render; click for the <a href="docs/media/combo.mp4">video</a>).</sub>
 </p>
 
-- **Shortcuts.** Copy, paste, undo, lock the PC, snip, the emoji panel, F13–F15, or anything you record.
-- **Media.** Volume, play/pause, next track, even the calculator.
-- **Light tricks.** Brightness up and down, lights on and off, next light effect.
-- **Developer moves.** Terminal, PowerShell or Command Prompt (admin versions included), Task Manager, Device Manager, Services, Event Viewer, environment variables, the hosts file, flush DNS, VS Code, restart Explorer, or a terminal that opens straight into Claude Code.
-- **Anything else.** Run your own command, optionally as administrator, or open any program, folder or link.
+## Status lights
 
-Developer and Run actions come with a ▶ **Try** button, so you can test one before you give it a key.
+<p align="center">
+  <img src="docs/media/lights.png" width="100%" alt="Six renders of the clicker, one per state: safe in dim amber, armed and flat in green, red and white, long, short, rejected in red, and lights off">
+</p>
 
-**Paint it.** Pick each key's colour, make it Steady, Breathe or Blink, decide whether a press lights it up or makes it go dark, and dim all three with one slider.
+In **SAFE** mode all three keys are dim amber and do nothing. When **ARMED**, BUY is green and SELL is red, and the FLAT key shows your position: dim white when flat, green when long, red when short.
 
-**Play without fear.** Changes hit the pad instantly but only stick when you press **Save to pad**. Unplug it and it forgets. **Profiles** keep named setups, **Backups** snapshot the whole pad, and the first time Click Widget meets your pad it quietly backs it up, just in case.
+<p align="center">
+  <img src="docs/media/arming.gif" width="640" alt="The clicker wakes up: dim amber, then green, red and white, then the FLAT key turns green, and back again">
+  <br>
+  <sub>A full cycle: safe, armed, long, flat, safe.</sub>
+</p>
 
-**It travels.** Whatever you save to the pad works on any computer with nothing installed. Developer, Run and combo actions need Click Widget on that PC.
+| Lights (BUY · SELL · FLAT) | State |
+|:-:|:--|
+| 🟠&nbsp;🟠&nbsp;🟠 <sub>dim</sub> | **Safe.** The keys do nothing. |
+| 🟢&nbsp;🔴&nbsp;⚪ | **Armed, flat.** Buy, sell, flatten. |
+| 🟢&nbsp;🔴&nbsp;🟢 | **Armed, long.** |
+| 🟢&nbsp;🔴&nbsp;🔴 | **Armed, short.** |
+| <sub>current colours breathe</sub> | **Order working.** |
+| ⚪&nbsp;⚪&nbsp;⚪ <sub>one flash</sub> | **Filled.** |
+| 🔴&nbsp;🔴&nbsp;🔴 <sub>fast blink</sub> | **Refused** by the desk or **rejected** by the broker. |
+| ⚫&nbsp;⚫&nbsp;⚫ | **Stale data.** Armed, but market data is stale. Don't press. |
+| ⚫&nbsp;⚫&nbsp;⚫ | **Locked.** The pad is quick-locked; no press reaches any app or the desk. |
 
-## Is this real money?
+Custom colours chosen in a key's hover menu replace the defaults while the desk is armed. The on-screen keycaps always show exactly what the pad shows.
 
-**No. Not even a little bit.**
+## How it works
 
-Click Trading trades in exactly two places: **Alpaca's paper-trading service** (real prices, pretend money) and its own **built-in simulator** (pretend everything, no account needed). The paper address is hard-coded: no live mode, no secret toggle, no "advanced" setting, and a test trips if a live trading address ever sneaks into the broker code. Your Alpaca paper keys go into Windows Credential Manager, never into a file, and if you paste one that looks like a live key, it says so.
+Click Widget is the only process that talks to the pad. Click Trading connects to it over a local named pipe, claims the keys, receives presses and sends light frames back. If that connection drops for any reason, the widget restores the user's own mapping, so a crashed desk cannot leave the pad stuck in trading mode.
 
-*Click Trading is a practice desk for reflexes, ideas and fun. Nothing in this repo is financial advice, and paper profits buy exactly zero coffees.*
+```mermaid
+flowchart LR
+    pad["Clicker<br/>SayoDevice 1x3P"]
+    widget["Click Widget<br/>tray app, owns the device"]
+    trading["Click Trading<br/>Rust desk actor + React UI"]
+    journal[("SQLite journal")]
+    export["CSV / JSONL export"]
+
+    subgraph venue ["Venue, one at a time"]
+        direction TB
+        alpaca["Alpaca paper<br/>REST API + streams"]
+        sim["Built-in simulator"]
+    end
+
+    pad <-->|"USB HID<br/>vendor protocol"| widget
+    widget <-->|"named pipe<br/>\\.\pipe\click-widget<br/>JSON lines"| trading
+    trading <--> venue
+    trading --> journal --> export
+```
+
+### Key design decisions
+
+- **The pad's layers do the routing.** Layer 0 holds your own mapping and works on any computer. The apps switch to silent layers when they need the keys: layer 2 for quick lock (lights off), layer 3 for Click Widget's combos, PC actions and lock gesture, and layer 4 for trading (live lights). There the widget reads presses over the pad's vendor interface and acts on them itself, so on the trading layer a press can never type into another application. Replugging the pad always brings back layer 0.
+- **RAM until saved.** Mappings, lights and live trading lights are RAM writes. Flash is written only by an explicit **Save to pad**.
+- **An allowlisted protocol codec.** The encoder in `crates/clicker` can only build allowlisted commands. Bootloader, factory reset, VID/PID changes, scripts and HID injection cannot be encoded at all, and `dangerous_commands_cannot_be_encoded` tests it.
+- **Idempotent orders.** Each order carries a deterministic `client_order_id` (`ct-<date>-<session>-<n>`), and the broker refuses a repeated id. A timeout or server error counts as an unknown outcome: the desk turns safe and looks the order up every 2 s for 30 s instead of resubmitting it.
+- **One actor owns the desk.** The broker connection, journal, arming state and pad belong to a single Rust actor. Slow broker calls run on spawned tasks that report back as messages, so a press never waits behind a network request.
+- **Paper by construction.** The Alpaca host is a hard-coded constant (`paper-api.alpaca.markets`), there is no live adapter, and `endpoints_are_paper_only` fails if a live trading host ever appears in the broker sources.
+
+## Why Rust
+
+The path from a key press to an order is written in Rust, because that is where correctness and predictable timing matter most.
+
+- **Predictable latency.** No garbage collector and no runtime pauses between the key and the order. One actor owns the desk state, user input jumps ahead of market data, and slow broker calls run on separate tasks, so a press never waits behind the network.
+- **Exact money.** Prices, quantities and P&L are `rust_decimal` values end to end, never floating point.
+- **Concurrency without data races.** Quotes, trades, bars and order updates stream over WebSockets on Tokio, and Rust's ownership rules make every piece of shared state explicit.
+- **Rules proven by tests.** Order planning is a pure function, so caps, quote checks and the never-flip rule are unit-tested without a broker. The gesture and combo state machines, the protocol codec and the simulator are tested the same way: more than 80 tests run across the workspace.
+- **Hardware without risk.** The pad's protocol is implemented from the vendor's specification as a typed codec with an allowlist. Bootloader, factory-reset and USB-ID commands cannot even be encoded.
+- **Native and small.** Tauri 2 pairs the Rust core with a React UI rendered by the system's WebView2, with no bundled browser. The installers are about 2.5 MB (widget) and 4 MB (desk).
+
+## Part of a larger trading initiative
+
+Click Trading is the hands-on half of a trading initiative led by Red Orca. Its counterpart, **trading-stockbot** (private for now), is an automated, research-driven paper-trading system written in Python, with its own data pipeline, risk controls and monitoring console.
+
+The two projects already share their foundations:
+
+- Click Trading's interface is built on the design system of the stockbot's console.
+- Click Trading can import the stockbot's watchlist, read-only.
+- Both trade Alpaca paper accounts, kept separate by design so that neither ever sees an order it didn't place.
+
+Over time, trading-stockbot will move in alongside Click Trading and the two will work as one platform: automated strategies and hands-on, hardware-driven execution, sharing instruments, risk rules and a common journal for research.
+
+## Safety model
+
+When one press sends an order, the rules have to hold even when the person pressing is tired, distracted or fast. They are enforced in the Rust core; [docs/safety.md](docs/safety.md) maps each rule to the code that enforces it.
+
+**Arming**
+
+- The desk always opens **SAFE**. Arming is an on-screen action only, and <kbd>Esc</kbd> makes the desk safe again.
+- It disarms itself when:
+  - the window loses focus (on by default)
+  - it has been idle for **15 minutes**
+  - market data has been lost for **4 seconds**
+  - the day's loss reaches the **daily loss limit** (default $1,000)
+  - you change the symbol or venue, or give a key a new action
+  - several pad keys are pressed at once, or the pad is locked
+  - an order's outcome is unknown
+
+**Order checks**
+
+- Caps per order (default 500 units and $10,000) and per position (default $25,000).
+- Opening orders need a quote younger than **5 seconds** and a spread under **50 bps**.
+- At the daily loss limit, opening stops; reducing a position is always allowed.
+- Reducing orders are capped at the position, so one press never flips it.
+- Crypto is never shorted. Shorts need a shortable, easy-to-borrow stock and a shorting-enabled account.
+- No queued stock orders: they are refused while the market is fully closed and sent as marketable limit orders with extended hours in the pre- and post-market.
+
+**Pacing and input**
+
+- At least **250 ms** between presses, one order per symbol in flight, and key auto-repeat ignored: holding a key sends one order.
+- While Click Trading has the pad, its keys type nothing in any other application.
+
+**Credentials**
+
+- Alpaca paper keys are stored in Windows Credential Manager, never in a file. A key ID that looks like a live key triggers a warning.
+
+All limits are adjustable in **Settings → Risk limits**.
+
+<details>
+<summary><b>Known limitations</b></summary>
+
+<br>
+
+- An armed desk acts on the first key of a three-key press before the other keys arrive, so do the quick-lock gesture with the desk safe. The desk turns safe as soon as the second key lands.
+- If Click Widget is killed while the pad is on one of its silent layers, the pad stays there until the widget restarts or the pad is replugged.
+- Market holidays are not part of the extended-hours check; Alpaca rejects orders on closed days.
+- Free Alpaca market data is IEX only (a fraction of US volume) and limited to 30 streamed symbols.
+
+</details>
+
+<br>
 
 <p align="center">
   <img src="docs/media/clicker-desk.jpg" width="440" alt="The clicker on a slate desk next to an espresso and a notebook with a hand-drawn candlestick chart">
   <br>
-  <sub>Coffee not included. The candlestick doodles are on you.</sub>
+  <sub>The SayoDevice 1x3P, the pad supported today (render).</sub>
 </p>
 
-## Get it running
+## Getting started
 
-**1. Install.** Run both installers, `Click Widget_<version>_x64-setup.exe` and `Click Trading_<version>_x64-setup.exe`. They install just for you, no admin rights needed. Until the first GitHub release lands, build them yourself (below).
+**You need** Windows 10 or 11 (x64). Optional: a SayoDevice 1x3P macro pad and an Alpaca paper-trading account.
 
-**2. Plug in the clicker.** Optional, but it's the fun part.
+1. **Install.** Run both installers, `Click Widget_<version>_x64-setup.exe` and `Click Trading_<version>_x64-setup.exe`. They install for the current user and need no administrator rights. Until the first GitHub release is published, [build them from source](#building-from-source).
+2. **Plug in the clicker** (optional). Click Widget finds it within 3 seconds and backs up its configuration the first time it sees it.
+3. **Start Click Trading.** It opens in the simulator and starts Click Widget if needed, and a connected pad glows dim amber. Arm the desk with the switch at the top right and press **BUY**.
+4. **Connect Alpaca paper** (optional). Open **Settings → Broker**, paste your paper API key ID and secret, and choose **Save and connect**. The badge changes from SIMULATED to PAPER · ALPACA. If a trading bot already uses that paper account, give Click Trading a separate one, so the bot never sees orders it didn't place.
 
-**3. Start Click Trading.** It opens in the simulator, starts Click Widget for you, and a plugged-in clicker glows amber. Arm the desk with the switch at the top right, press <kbd>BUY</kbd> and watch the lights.
+> [!NOTE]
+> The installers are not code-signed yet, so SmartScreen shows "Windows protected your PC" on first run: choose **More info → Run anyway**. A freshly built app can also show a black window for about 20 seconds while antivirus inspects it.
 
-**4. Want real market data?** Settings → Broker → paste your Alpaca **paper** key ID and secret → **Save and connect**. If a trading bot already uses that paper account, give Click Trading one of its own, so the bot never meets trades it didn't place.
+## Building from source
 
-### Build it yourself
-
-You'll need Windows 10 or 11, [Rust](https://rustup.rs) (the repo pins the version), [Node.js](https://nodejs.org) 22.13+, [pnpm](https://pnpm.io) 11 and the Visual Studio C++ Build Tools. WebView2 already comes with Windows 11.
+Prerequisites: Windows 10 or 11, [Rust](https://rustup.rs) (the repo pins the version in `rust-toolchain.toml`), [Node.js](https://nodejs.org) 22.13+, [pnpm](https://pnpm.io) 11 and the Visual Studio C++ Build Tools. WebView2 already comes with Windows 11.
 
 ```powershell
 git clone https://github.com/Martysunshine/click-trading.git
@@ -194,16 +308,83 @@ pnpm build:widget
 pnpm build:trading
 ```
 
-Both installers land in `target/release/bundle/nsis/`. The first build takes a while: it compiles everything and fetches its own installer tooling.
+Both installers land in `target/release/bundle/nsis/`. The first build takes a while: it compiles everything and downloads its own installer tooling.
 
-## Questions you're about to ask
+## Development
+
+```powershell
+pnpm dev:trading      # run Click Trading in development mode
+pnpm dev:widget       # run Click Widget in development mode
+pnpm test             # Vitest suites, then cargo test --workspace
+pnpm -r typecheck     # type-check every TypeScript package
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+```
+
+The Rust workspace has more than 80 unit tests covering the protocol codec, the Alpaca adapter and the simulator, order planning, the gesture and combo state machines, the pipe protocol, the journal and more.
 
 <details>
-<summary><b>I don't have the clicker. Can I still play?</b></summary>
+<summary><b>The <code>clicker</code> CLI</b>: inspect, back up and restore the pad from a terminal</summary>
 
 <br>
 
-Yes. The on-screen keys do exactly what the pad does, and so does your keyboard: <kbd>Alt</kbd>+<kbd>B</kbd> buys, <kbd>Alt</kbd>+<kbd>S</kbd> sells, <kbd>Alt</kbd>+<kbd>F</kbd> flattens and <kbd>Esc</kbd> makes the desk safe. The clicker is the fun part, not a requirement. (Today Click Trading is built for the SayoDevice 1x3P. Another pad would mean a new driver, not a rewrite.)
+```powershell
+cargo run -p clicker-cli -- info                     # everything the pad reports (read-only)
+cargo run -p clicker-cli -- backup -o pad.clicker-backup.json   # full snapshot (read-only, git-ignored)
+cargo run -p clicker-cli -- restore pad.clicker-backup.json     # show the differences (dry run)
+cargo run -p clicker-cli -- restore pad.clicker-backup.json --apply  # write it back into the pad's memory
+cargo run -p clicker-cli -- watch                    # print key presses as they happen
+```
+
+</details>
+
+**Project layout**
+
+```text
+apps/trading/        Click Trading: Rust desk (src-tauri) and React UI (src)
+apps/widget/         Click Widget: the tray app that owns the pad
+crates/clicker/      SayoDevice protocol codec, device model and pipe protocol
+crates/broker/       Broker trait, Alpaca paper adapter and simulator
+crates/journal/      SQLite trade journal and CSV/JSONL export
+packages/ui/         Shared UI components and styles
+tools/clicker-cli/   The clicker command-line tool
+```
+
+## Documentation
+
+| Document | Covers |
+|:--|:--|
+| [User guide](docs/user-guide.md) | Every setting and control in both apps, combos, quick lock and troubleshooting |
+| [Safety rules](docs/safety.md) | What the desk refuses to do, and where the code enforces it |
+| [Device notes](docs/device.md) | The SayoDevice 1x3P: USB interfaces, vendor protocol, layers and blocked commands |
+| [Journal and export](docs/export.md) | The SQLite journal and the CSV and JSONL formats, column by column |
+| [Building and shipping](docs/release.md) | Installers and the clean-machine checklist |
+
+## Roadmap
+
+**Product**
+
+- [ ] Code-signed installers, published as GitHub releases
+- [ ] Execution analytics from the journal: slippage against the market at the moment of the press, and per-session reports
+- [ ] Support for more macro pads. Each pad needs its own driver in `crates/clicker`; the SayoDevice 1x3P is supported today.
+- [ ] More venues behind the `Broker` trait
+
+**The initiative**
+
+- [ ] trading-stockbot joins the initiative, alongside Click Trading
+- [ ] One journal format for automated and manual trades, ready for research in DuckDB
+- [ ] Shared instruments, watchlists and risk limits across both systems
+
+Paper trading stays the scope: there is no live-trading path in this codebase. macOS and Linux are not planned yet.
+
+## FAQ
+
+<details>
+<summary><b>Do I need the clicker?</b></summary>
+
+<br>
+
+No. The on-screen keys do exactly what the pad does, and so does the keyboard: <kbd>Alt</kbd>+<kbd>B</kbd> buys, <kbd>Alt</kbd>+<kbd>S</kbd> sells, <kbd>Alt</kbd>+<kbd>F</kbd> flattens and <kbd>Esc</kbd> makes the desk safe.
 
 </details>
 
@@ -212,87 +393,37 @@ Yes. The on-screen keys do exactly what the pad does, and so does your keyboard:
 
 <br>
 
-Yes: `BTC/USD`, `ETH/USD` and friends. Stocks trade in the pre-market, regular and after-hours sessions; crypto never sleeps, though it can't be shorted. The simulator never closes at all, so 3 a.m. on a Sunday is fair game.
+Yes, for example `BTC/USD` and `ETH/USD`. Crypto trades around the clock but can't be shorted. Stocks trade in the pre-market, regular and after-hours sessions, and the simulator never closes.
 
 </details>
 
 <details>
-<summary><b>Will it remember my terrible trades?</b></summary>
+<summary><b>Where is my trade history?</b></summary>
 
 <br>
 
-Every single one. Each press (even the refused ones), order and fill goes into a journal on your PC. **Export** writes a CSV of your orders, including what the market looked like the moment you pressed and the slippage you paid, plus a JSONL of every event. Column by column: [docs/export.md](docs/export.md).
+Every press (including refused ones), order, broker update and fill is journaled in `%APPDATA%\click-trading\journal.db`. **Export** writes a CSV of orders, including the bid, ask and last price at the moment of the press and the slippage paid, plus a JSONL of every event. See [docs/export.md](docs/export.md) for the columns.
 
 </details>
 
 <details>
-<summary><b>Mac? Linux?</b></summary>
+<summary><b>Does it run on macOS or Linux?</b></summary>
 
 <br>
 
-The apps are Windows 10 and 11 only. The clicker itself doesn't mind: whatever you saved to it works on any computer.
+No. Both apps are Windows 10 and 11 only. Whatever you save to the pad itself works on any computer.
 
 </details>
 
-<details>
-<summary><b>Windows says "Windows protected your PC". Is that normal?</b></summary>
+## Contributing
 
-<br>
-
-Yes. The installers aren't code-signed yet, so SmartScreen (and some antivirus) takes a careful look the first time. Click **More info → Run anyway**. A freshly built app can also sit on a black window for about 20 seconds while antivirus inspects it.
-
-</details>
-
-## Under the hood
-
-<details>
-<summary>Rust, Tauri 2 and React. Open for the docs and the nerdy bits.</summary>
-
-<br>
-
-| Read | For |
-|:--|:--|
-| [User guide](docs/user-guide.md) | Every setting, every button, and troubleshooting |
-| [Safety rules](docs/safety.md) | What the desk refuses to do, and where the code enforces it |
-| [The clicker](docs/device.md) | The pad, its protocol, and the commands we made impossible to send |
-| [Journal and export](docs/export.md) | Every column, explained |
-| [Building and shipping](docs/release.md) | Installers and the clean-machine checklist |
-
-```powershell
-pnpm dev:trading                    # run the desk in development mode
-pnpm dev:widget                     # run the widget in development mode
-pnpm test                           # every test, TypeScript and Rust
-```
-
-The `clicker` tool talks to the pad directly:
-
-```powershell
-cargo run -p clicker-cli -- info                     # everything the pad reports (read-only)
-cargo run -p clicker-cli -- backup -o pad.json       # full snapshot (read-only)
-cargo run -p clicker-cli -- restore pad.json         # show the differences (dry run)
-cargo run -p clicker-cli -- restore pad.json --apply # write it back into the pad's memory
-cargo run -p clicker-cli -- watch                    # print key presses as they happen
-```
-
-```text
-apps/trading/        Click Trading
-apps/widget/         Click Widget
-crates/clicker/      talks to the pad
-crates/broker/       Alpaca paper and the simulator
-crates/journal/      the trade journal and export
-packages/ui/         the shared look and feel
-tools/clicker-cli/   the clicker command-line tool
-```
-
-</details>
+Issues and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. To report a security vulnerability, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
 ## License
 
-<img src="docs/media/redorca-mark.svg" width="64" align="left" alt="Red Orca logo">
+<img src="docs/media/redorca-mark.svg" width="60" align="left" alt="Red Orca logo">
 
-**© 2026 Red Orca.** Free for personal, hobby and other non-commercial use under the
-[PolyForm Noncommercial License 1.0.0](LICENSE.md). Want to use it commercially? Talk to
-[Red Orca](https://redorca.tech) first.
+**© 2026 Red Orca.** Licensed under the [RedOrca Noncommercial License 1.0.0](LICENSE.md), based on the PolyForm Noncommercial License 1.0.0: free for personal and other non-commercial use. For commercial use, contact [Red Orca](https://redorca.tech).
 
 <br clear="left">
 
@@ -301,5 +432,7 @@ tools/clicker-cli/   the clicker command-line tool
 <p align="center">
   <a href="https://redorca.tech"><img src="docs/media/redorca-mark.svg" width="36" alt="Red Orca"></a>
   <br>
-  <sub>Made by <a href="https://redorca.tech"><b>Red Orca</b></a> &nbsp;·&nbsp; apex predator, paper trader</sub>
+  <sub>Built by <a href="https://redorca.tech"><b>Red Orca</b></a></sub>
+  <br>
+  <sub>If you find this project useful, consider giving it a star.</sub>
 </p>

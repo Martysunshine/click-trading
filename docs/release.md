@@ -42,7 +42,7 @@ Run on a Windows user profile that has never had the apps:
 ## Not included (decisions for the owner)
 
 - **Code signing.** Unsigned installers trigger SmartScreen and antivirus first-run checks.
-- **Licence.** No licence file yet; the repository is "all rights reserved" until one is chosen.
+- **Licence.** `LICENSE.md`: RedOrca Noncommercial License 1.0.0 (based on the PolyForm Noncommercial License 1.0.0), Copyright (c) 2026 Red Orca. Free for non-commercial use; commercial use needs Red Orca's permission.
 - **CI.** Suggested (lint, test, build on push), but not added: no `.github/` files without an
   explicit go-ahead.
 - **Auto-update.** Tauri's updater would need a signing key and a release feed.
