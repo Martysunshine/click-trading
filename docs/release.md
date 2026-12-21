@@ -192,9 +192,9 @@ live in `click-trading` under `%APPDATA%` (Windows), `~/Library/Application Supp
 
 4. Optionally run the Release workflow (below): it adds or replaces every installer with a CI
    build and rewrites `SHA256SUMS.txt`.
-5. Check the draft: 12 installers plus `SHA256SUMS.txt`, names as in the table above, notes, and a
-   download or two against the checksums. Then **Publish**; GitHub creates the tag `v<v>` on the
-   draft's target commit.
+5. Check the draft: the 10 installers plus `SHA256SUMS.txt`, names as in the table above, notes,
+   and a download or two against the checksums. Then **Publish**; GitHub creates the tag `v<v>` on
+   the draft's target commit.
 
 ## Release workflow
 
@@ -202,9 +202,9 @@ live in `click-trading` under `%APPDATA%` (Windows), `~/Library/Application Supp
 (`windows-latest`), macOS (`macos-latest`) and Linux (`ubuntu-22.04`, the same packages as the
 Docker image). Each build job first runs `pnpm install --frozen-lockfile`, `pnpm -r typecheck`,
 `pnpm -r test` and `cargo test --workspace --locked` (plus `cargo clippy -D warnings` on Linux).
-The last job writes `SHA256SUMS.txt` and uploads all files to the draft release `v<version>`:
-it finds an existing draft for that tag or creates one, replaces assets of the same name, never
-publishes, and stops if the release is already published.
+The last job writes `SHA256SUMS.txt` and uploads it, with exactly the 10 installers it lists, to
+the draft release `v<version>`: it finds an existing draft for that tag or creates one, replaces
+assets of the same name, never publishes, and stops if the release is already published.
 
 It is manual only: it has no push, pull request, tag or schedule trigger. Run it only while the
 repository is public, where GitHub Actions minutes are free (private repositories are billed):

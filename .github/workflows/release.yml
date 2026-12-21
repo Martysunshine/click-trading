@@ -180,8 +180,20 @@ jobs:
             echo "Created the draft release $tag."
           fi
 
+          # Upload SHA256SUMS.txt and exactly the files it lists. upload-artifact keeps the folders
+          # after the first wildcard of its path, so the installers sit in assets/<version>/<platform>/.
+          files=(assets/SHA256SUMS.txt)
+          while read -r _ name; do
+            path=$(find assets -type f -name "$name" -print -quit)
+            if [ -z "$path" ]; then
+              echo "::error::$name is listed in SHA256SUMS.txt but was not downloaded."
+              exit 1
+            fi
+            files+=("$path")
+          done < assets/SHA256SUMS.txt
+
           # --clobber replaces an asset with the same name, so a re-run swaps the files cleanly.
-          gh release upload "$tag" assets/* --clobber
+          gh release upload "$tag" "${files[@]}" --clobber
 
           {
             echo "### Draft release $tag"
